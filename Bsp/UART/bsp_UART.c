@@ -60,6 +60,7 @@ static void delay_ms(uint16_t ms)
 static xUSATR_TypeDef  xUART1 = { 0 };                      // 定义 UART1 的收发结构体
 static uint8_t uaUART1RxData[UART1_RX_BUF_SIZE];            // 定义 UART1 的接收缓存
 static uint8_t uaUART1TxFiFoData[UART1_TX_BUF_SIZE];        // 定义 UART1 的发送缓存
+static uint8_t uart1TextOutputEnabled = 1U;                // USB协议模式下关闭printf文本输出
 
 /******************************************************************************
  * 函  数： UART1_Init
@@ -150,6 +151,11 @@ void UART1_Init(uint32_t ulBaudrate)
     SystemCoreClockUpdate();                                                                  // 更新一下系统运行频率变量
     printf("系统时钟频率             %d MHz\r", SystemCoreClock / 1000000);                   // 输出到串口助手
     printf("UART1 初始化配置         %d-None-8-1; 已完成初始化配置、收发配置\r", ulBaudrate); // 输出到串口助手
+}
+
+void UART1_SetTextOutputEnabled(uint8_t enabled)
+{
+    uart1TextOutputEnabled = (enabled != 0U) ? 1U : 0U;
 }
 
 /******************************************************************************
@@ -1698,7 +1704,8 @@ void _sys_exit(int x)
 
 int fputc(int ch, FILE *f)                 // 重定向fputc函数，使printf的输出，由fputc输出到UART
 {
-    UART1_SendData((uint8_t *)&ch, 1);     // 使用队列+中断方式发送数据; 无需像方式1那样等待耗时，但要借助已写好的函数、环形缓冲
+    if (uart1TextOutputEnabled != 0U)
+        UART1_SendData((uint8_t *)&ch, 1); // USB协议模式下不混入文本日志
     return ch;
 }
 

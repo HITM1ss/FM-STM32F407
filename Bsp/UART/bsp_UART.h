@@ -16,7 +16,7 @@
  ** 【适用平台】  STM32F407 + keil5 + 标准库/标准库
  **
  ** 【串口引脚】  各个串口的初始化函数UARTx_Init()，将按以下默认引脚进行初始化：
- **               1- UART1  TX_PA9   RX_PA10       特别说明：魔女开发板系列，均板载USB转TTL，PCB已布线连接好UART1, 使用和烧录用的同一USB接口，即可通过UART1和电脑进行通信。具体查看资料文件夹中的说明文件。
+ **               1- UART1  TX_PA9   RX_PA10       开发板资料说明该板载USB转TTL连接USART1；当前连接器与桥接芯片按实物核对。
  **               2- UART2  TX_PA2   RX_PA3
  **               3- UART3  TX_PB10  RX_PB11
  **               4- UART4  TX_PC10  RX_PC11
@@ -115,6 +115,7 @@
 ****************************************************************************/
 // UART1
 void      UART1_Init(uint32_t ulBaudrate);                                      // 初始化串口1; GPIO引脚PA9+PA10、中断优先级、通信参数：波特率可设、8位数据、无校验、1个停止位
+void      UART1_SetTextOutputEnabled(uint8_t enabled);                         // 控制printf文本是否发送到USART1
 void      UART1_SendData(uint8_t *puData, uint16_t usNum);                      // 发送指定数据; 参数：数据地址、字节数
 void      UART1_SendString(const char *pcString, ...);                          // 发送字符串;   参数：字符串地址; 使用方法如同printf
 uint8_t   UART1_SendAT(char *pcAT, char *pcAckString, uint16_t usTimeOutMs);    // 本函数，针对ESP8266、蓝牙模块等AT固件，用于等待返回期待的信息; 参数：AT指令字符串、期待返回信息字符串、ms等待超时; 返回：0-执行失败、1-执行成功 

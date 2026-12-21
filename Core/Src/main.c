@@ -35,6 +35,7 @@
 #include "bsp_LCD_ILI9341.h"
 #include "bsp_LCD_UI.h"
 #include "bsp_UART.h"
+#include "usb_link.h"
 #include "bsp_motor.h"
 #include <math.h>
 
@@ -273,7 +274,9 @@ int main(void)
     /* 所有用户代码，必须写在配对的BEGIN与END注释行之间，否则重新生成时会被删除 */
 
     Motor_Init();                                                              // 先初始化电机引脚，避免上电期间 PUL-/DIR-/ENA- 悬空
+    UART1_SetTextOutputEnabled(0U);                                            // USART1 专用于 USB 协议，禁止printf混入文本
     UART1_Init(115200);
+    USBLink_Init();
     UART2_Init(9600);                                                          // SEN0692 factory default
     IMU_SetBaud115200();                                                       // one-shot: move module to 115200 (idempotent)
     UART2_Init(115200);                                                        // UART2: IMU SEN0692 (PA2-TX, PA3-RX, Modbus-RTU)
@@ -310,23 +313,8 @@ int main(void)
         /** 触摸检查 **/
         //XPT2046_TouchHandler();                                            // 触摸屏状态检测：1:检测是否有按下，2:如果有按下，就处理好按下的坐标
 
-        /** 检查UART1是否收到数据 (串口助手) **/
-        if (UART1_GetRxNum())                                              // 判断UART1是否获取到新一帧数据：函数返回的接收字节数，大于0，即为收到新一帧数据
-        {
-            uint8_t *rxData = UART1_GetRxData();                           // 获取数据的地址
-            uint16_t rxNum = UART1_GetRxNum();                             // 获取数据的字节数
-            printf("\r<<<<< UART1 接收到一帧数据 \r");                     // 提示UART1接收到数据
-            printf("字节数：%d \r", rxNum);                                // 显示字节数
-            printf("ASCII : %s\r", (char *)rxData);                        // 显示数据，以ASCII方式显示，即以字符串的方式显示
-            printf("16进制: ");                                            // 显示数据，以16进制方式，显示每一个字节的值
-            for (uint16_t i = 0; i < rxNum; i++)                           // 逐个字节输出
-                printf("0x%02X ", rxData[i]);                              // 以16进制显示
-            printf("\r\r");                                                // 显示换行
-            UART1_ClearRx();                                               // 重要：清0接收标志，即清0接收到的字节数; 每次处理完成数据，就要调用这个函数清0
-
-            // UART1_SendString("Hello World！\r");                        // 示范 UART1_SendString( )的使用; 可接受像pritnf的格式化参数
-            // UART1_SendData((uint8_t*)"Hello World!\r", 13);             // 示范 UART1_SendData( )的使用, 可用于发送字符串、数组、结构体数据等
-        }
+        /** USB串口协议：解析PING并返回PONG，不执行运动控制 **/
+        USBLink_Task();
 
         /** 主轴电机：KEY_1(PA0) 正转、KEY_2(PA1) 反转，都不按停止（20ms 消抖） **/
         Motor_KeyScan();
