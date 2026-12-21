@@ -10,14 +10,14 @@
       <TargetName>STM32F407</TargetName>
       <ToolsetNumber>0x4</ToolsetNumber>
       <ToolsetName>ARM-ADS</ToolsetName>
-      <pCCUsed>5060750::V5.06 update 6 (build 750)::.\ARMCC</pCCUsed>
+      <pCCUsed>5060528::V5.06 update 5 (build 528)::.\ARMCC</pCCUsed>
       <uAC6>0</uAC6>
       <TargetOption>
         <TargetCommonOption>
           <Device>STM32F407VETx</Device>
           <Vendor>STMicroelectronics</Vendor>
-          <PackID>Keil.STM32F4xx_DFP.2.13.0</PackID>
-          <PackURL>http://www.keil.com/pack</PackURL>
+          <PackID>Keil.STM32F4xx_DFP.3.1.1</PackID>
+          <PackURL>https://www.keil.com/pack/</PackURL>
           <Cpu>IRAM(0x20000000-0x2001BFFF) IRAM2(0x2001C000-0x2001FFFF) IROM(0x8000000-0x807FFFF) CLOCK(25000000) FPU2 CPUTYPE("Cortex-M4") TZ</Cpu>
           <FlashUtilSpec></FlashUtilSpec>
           <StartupFile></StartupFile>
@@ -186,6 +186,7 @@
             <RvdsVP>2</RvdsVP>
             <RvdsMve>0</RvdsMve>
             <RvdsCdeCp>0</RvdsCdeCp>
+            <nBranchProt>0</nBranchProt>
             <hadIRAM2>1</hadIRAM2>
             <hadIROM2>0</hadIROM2>
             <StupSel>8</StupSel>
@@ -339,7 +340,7 @@
               <MiscControls></MiscControls>
               <Define>USE_HAL_DRIVER,STM32F407xx</Define>
               <Undefine></Undefine>
-              <IncludePath>../Core/Inc;../Drivers/STM32F4xx_HAL_Driver/Inc;../Drivers/STM32F4xx_HAL_Driver/Inc/Legacy;../Drivers/CMSIS/Device/ST/STM32F4xx/Include;../Drivers/CMSIS/Include;../Bsp/USART;../Bsp/W25Q128;../Bsp/LCD_ILI9341;../Bsp/XPT2046;../Bsp/UART</IncludePath>
+              <IncludePath>../Core/Inc;../Drivers/STM32F4xx_HAL_Driver/Inc;../Drivers/STM32F4xx_HAL_Driver/Inc/Legacy;../Drivers/CMSIS/Device/ST/STM32F4xx/Include;../Drivers/CMSIS/Include;../Bsp/W25Q128;../Bsp/LCD_ILI9341;../Bsp/XPT2046;../Bsp/UART;../Bsp/motor</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -621,6 +622,16 @@
           <GroupName>BSP</GroupName>
           <Files>
             <File>
+              <FileName>bsp_motor.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\Bsp\motor\bsp_motor.c</FilePath>
+            </File>
+            <File>
+              <FileName>bsp_motor.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\Bsp\motor\bsp_motor.h</FilePath>
+            </File>
+            <File>
               <FileName>bsp_W25Q128.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\Bsp\W25Q128\bsp_W25Q128.c</FilePath>
@@ -634,6 +645,16 @@
               <FileName>bsp_LCD_ILI9341.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\Bsp\LCD_ILI9341\bsp_LCD_ILI9341.c</FilePath>
+            </File>
+            <File>
+              <FileName>bsp_LCD_UI.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\Bsp\LCD_ILI9341\bsp_LCD_UI.c</FilePath>
+            </File>
+            <File>
+              <FileName>bsp_LCD_UI.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\Bsp\LCD_ILI9341\bsp_LCD_UI.h</FilePath>
             </File>
             <File>
               <FileName>bsp_XPT2046.c</FileName>
@@ -671,11 +692,6 @@
     <Layers>
       <Layer>
         <LayName>&lt;Project Info&gt;</LayName>
-        <LayDesc></LayDesc>
-        <LayUrl></LayUrl>
-        <LayKeys></LayKeys>
-        <LayCat></LayCat>
-        <LayLic></LayLic>
         <LayTarg>0</LayTarg>
         <LayPrjMark>1</LayPrjMark>
       </Layer>
