@@ -212,27 +212,27 @@ static void IMU_Display(void)
     char s[24];
     if (imuAccOK)
     {
-        IMU_Format(s, "AX", imuAcc[0], 1); LCD_String(10,  40, s, 16, GREEN, BLACK);
-        IMU_Format(s, "AY", imuAcc[1], 1); LCD_String(10,  62, s, 16, GREEN, BLACK);
-        IMU_Format(s, "AZ", imuAcc[2], 1); LCD_String(10,  84, s, 16, GREEN, BLACK);
+        IMU_Format(s, "AX", imuAcc[0], 1); LCD_String(10,  26, s, 16, GREEN, BLACK);
+        IMU_Format(s, "AY", imuAcc[1], 1); LCD_String(10,  46, s, 16, GREEN, BLACK);
+        IMU_Format(s, "AZ", imuAcc[2], 1); LCD_String(10,  66, s, 16, GREEN, BLACK);
     }
     if (imuGyrOK)
     {
-        IMU_Format(s, "GX", imuGyr[0], 0); LCD_String(10, 116, s, 16, CYAN, BLACK);
-        IMU_Format(s, "GY", imuGyr[1], 0); LCD_String(10, 138, s, 16, CYAN, BLACK);
-        IMU_Format(s, "GZ", imuGyr[2], 0); LCD_String(10, 160, s, 16, CYAN, BLACK);
+        IMU_Format(s, "GX", imuGyr[0], 0); LCD_String(10,  90, s, 16, CYAN, BLACK);
+        IMU_Format(s, "GY", imuGyr[1], 0); LCD_String(10, 110, s, 16, CYAN, BLACK);
+        IMU_Format(s, "GZ", imuGyr[2], 0); LCD_String(10, 130, s, 16, CYAN, BLACK);
     }
     if (imuAttInit)
     {
-        IMU_Format(s, "ROL", imuRoll,  0); LCD_String(10, 184, s, 16, YELLOW, BLACK);
-        IMU_Format(s, "PIT", imuPitch, 0); LCD_String(10, 206, s, 16, YELLOW, BLACK);
+        IMU_Format(s, "ROL", imuRoll,  0); LCD_String(10, 154, s, 16, YELLOW, BLACK);
+        IMU_Format(s, "PIT", imuPitch, 0); LCD_String(10, 174, s, 16, YELLOW, BLACK);
     }
     if (imuErrCnt > 15)
-        LCD_String(10, 232, "IMU: OFFLINE  ", 16, RED, BLACK);
+        LCD_String(10, 196, "IMU: OFFLINE  ", 16, RED, BLACK);
     else if (imuBaud115)
-        LCD_String(10, 232, "IMU: OK 115200", 16, YELLOW, BLACK);
+        LCD_String(10, 196, "IMU: OK 115200", 16, YELLOW, BLACK);
     else
-        LCD_String(10, 232, "IMU: OK 9600  ", 16, YELLOW, BLACK);
+        LCD_String(10, 196, "IMU: OK 9600  ", 16, YELLOW, BLACK);
 }
 
 /* 所有用户代码，必须写在配对的BEGIN与END注释行之间，否则重新生成时会被删除 */

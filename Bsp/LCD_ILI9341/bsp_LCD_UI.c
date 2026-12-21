@@ -3,39 +3,42 @@
 #include "bsp_XPT2046.h"
 #include "bsp_motor.h"
 
-/* ================= 三路电机触摸控制界面 ================= */
-#define UI_ROW_Y0             250                          // 第一行按钮上沿
-#define UI_ROW_H               22                          // 每行按钮高度
-#define UI_BTN_FWD_X1          20
-#define UI_BTN_FWD_X2          92
-#define UI_BTN_STOP_X1         96
-#define UI_BTN_STOP_X2        164
-#define UI_BTN_REV_X1         168
-#define UI_BTN_REV_X2         238
+/* ================= 三路电机触摸控制界面 =================
+ * 点按一次 FWD/REV 后电机保持运行，直到点按 STOP 或切换方向（非点动）；
+ * 每行 34 像素高、整行三等分，单键触摸区约 80×34 像素。
+ */
+#define UI_Y0         218                          // 按钮区域上沿（IMU 显示压缩到其上方）
+#define UI_ROW_H       34                          // 每行按钮高度
+#define UI_COL_FWD_X1   0
+#define UI_COL_FWD_X2  78
+#define UI_COL_STOP_X1 81
+#define UI_COL_STOP_X2 158
+#define UI_COL_REV_X1 161
+#define UI_COL_REV_X2 239
+#define UI_TOUCH_SPLIT1  80                        // 触摸判定分界：0~79 正转
+#define UI_TOUCH_SPLIT2 160                        // 80~159 停止，160~239 反转
 
 static void MotorUI_Btn(uint16_t x1, uint16_t x2, uint16_t y, const char *text, uint8_t len,
                         uint16_t bg, uint16_t fg)
 {
-    uint16_t tx = (uint16_t)(x1 + ((x2 - x1 + 1) - (uint16_t)len * 6) / 2);   // 12号字宽 6 像素
+    uint16_t w = (uint16_t)(x2 - x1 + 1);
+    uint16_t tx = (uint16_t)(x1 + (w - (uint16_t)len * 8) / 2);               // 16号字宽 8 像素
 
     LCD_Fill(x1, y, x2, y + UI_ROW_H - 1, bg);                                // 按钮底色
-    LCD_String(tx, y + 5, (char *)text, 12, fg, bg);                          // 按钮文字
+    LCD_String(tx, y + (UI_ROW_H - 16) / 2, (char *)text, 16, fg, bg);        // 按钮文字
 }
 
 static void MotorUI_DrawRow(uint8_t i)
 {
-    static const char *name[MOTOR_NUM] = {"M1", "M2", "M3"};
-    uint16_t y = (uint16_t)(UI_ROW_Y0 + i * UI_ROW_H);
+    static const char *fwdLabel[MOTOR_NUM] = {"M1 FWD", "M2 FWD", "M3 FWD"};
+    uint16_t y = (uint16_t)(UI_Y0 + i * UI_ROW_H);
     int8_t d = Motor_GetState(i);
 
-    LCD_Fill(0, y, 19, y + UI_ROW_H - 1, BLACK);                              // 行首编号
-    LCD_String(2, y + 5, (char *)name[i], 12, WHITE, BLACK);
-
-    MotorUI_Btn(UI_BTN_FWD_X1,  UI_BTN_FWD_X2,  y, "FWD",  3,
+    MotorUI_Btn(UI_COL_FWD_X1,  UI_COL_FWD_X2,  y, fwdLabel[i], 6,
                 d > 0 ? GREEN : GRAY, d > 0 ? BLACK : WHITE);
-    MotorUI_Btn(UI_BTN_STOP_X1, UI_BTN_STOP_X2, y, "STOP", 4,
+    MotorUI_Btn(UI_COL_STOP_X1, UI_COL_STOP_X2, y, "STOP", 4,
                 d == 0 ? YELLOW : GRAY, d == 0 ? BLACK : WHITE);
-    MotorUI_Btn(UI_BTN_REV_X1,  UI_BTN_REV_X2,  y, "REV",  3,
+    MotorUI_Btn(UI_COL_REV_X1,  UI_COL_REV_X2,  y, "REV",  3,
                 d < 0 ? BLUE : GRAY, WHITE);
 }
 
@@ -56,7 +59,7 @@ static void MotorUI_Update(void)
 
 static void MotorUI_Draw(void)
 {
-    LCD_Fill(0, UI_ROW_Y0 - 2, LCD_WIDTH - 1, LCD_HEIGHT - 1, BLACK);         // 清空按钮区域
+    LCD_Fill(0, UI_Y0 - 2, LCD_WIDTH - 1, LCD_HEIGHT - 1, BLACK);             // 清空按钮区域
     for (uint8_t i = 0; i < MOTOR_NUM; i++)
         MotorUI_DrawRow(i);
 }
@@ -64,26 +67,32 @@ static void MotorUI_Draw(void)
 static void MotorUI_Touch(void)
 {
     static uint8_t locked = 0;
+    static uint8_t releaseCnt = 0;
     uint16_t x, y;
     uint8_t i;
 
-    if (!XPT2046_IsPressed())                                                 // 松开后解锁，一次按下只触发一次
+    if (!XPT2046_IsPressed())                                                 // 连续两次确认松开才解锁
     {
-        locked = 0;
+        if (locked && ++releaseCnt >= 2)
+        {
+            locked = 0;
+            releaseCnt = 0;
+        }
         return;
     }
-    if (locked) return;
+    releaseCnt = 0;
+    if (locked) return;                                                       // 一次按下只触发一次，松手不停止
     locked = 1;
 
     x = XPT2046_GetX();
     y = XPT2046_GetY();
 
-    if (y >= UI_ROW_Y0 && y < UI_ROW_Y0 + MOTOR_NUM * UI_ROW_H)
+    if (y >= UI_Y0 && y < UI_Y0 + MOTOR_NUM * UI_ROW_H)
     {
-        i = (uint8_t)((y - UI_ROW_Y0) / UI_ROW_H);
-        if (x >= UI_BTN_FWD_X1 && x <= UI_BTN_FWD_X2)         Motor_SetRun(i, 1);
-        else if (x >= UI_BTN_STOP_X1 && x <= UI_BTN_STOP_X2)  Motor_SetRun(i, 0);
-        else if (x >= UI_BTN_REV_X1 && x <= UI_BTN_REV_X2)    Motor_SetRun(i, -1);
+        i = (uint8_t)((y - UI_Y0) / UI_ROW_H);
+        if (x < UI_TOUCH_SPLIT1)      Motor_SetRun(i, 1);                     // 正转并保持
+        else if (x < UI_TOUCH_SPLIT2) Motor_SetRun(i, 0);                     // 停止
+        else                          Motor_SetRun(i, -1);                    // 反转并保持
     }
     MotorUI_Update();
 }
