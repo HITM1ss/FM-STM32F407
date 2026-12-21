@@ -33,7 +33,7 @@
 
 #include "bsp_W25Q128.h"
 #include "bsp_LCD_ILI9341.h"
-#include "bsp_XPT2046.h"
+#include "bsp_LCD_UI.h"
 #include "bsp_UART.h"
 #include "bsp_motor.h"
 #include <math.h>
@@ -291,11 +291,7 @@ int main(void)
 
     W25Q128_Init();                                                               // W25Q128 初始化
 
-    LCD_Init();                                                                   // LCD ILI9341 初始化
-    LCD_SetDir(0);                                                                // 设置显示方向：0-竖屏、1-横屏
-
-    // 顶部标题
-    LCD_String(5, 5, "STM32F407", 16, GREEN, BLACK);
+    LCD_UI_Init();                                                                // LCD、触摸及电机控制界面初始化
 
     /* USER CODE END 2 */
 
@@ -334,6 +330,9 @@ int main(void)
 
         /** 主轴电机：KEY_1(PA0) 正转、KEY_2(PA1) 反转，都不按停止（20ms 消抖） **/
         Motor_KeyScan();
+
+        /** 电机触摸按钮：每20ms扫描一次 **/
+        LCD_UI_Task();
 
         /** 每500ms闪烁一次蓝色LED **/
         /** IMU: SEN0692 Modbus-RTU poll state machine (UART2 @115200) **/

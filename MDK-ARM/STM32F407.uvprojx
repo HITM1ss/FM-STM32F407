@@ -647,6 +647,16 @@
               <FilePath>..\Bsp\LCD_ILI9341\bsp_LCD_ILI9341.c</FilePath>
             </File>
             <File>
+              <FileName>bsp_LCD_UI.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\Bsp\LCD_ILI9341\bsp_LCD_UI.c</FilePath>
+            </File>
+            <File>
+              <FileName>bsp_LCD_UI.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\Bsp\LCD_ILI9341\bsp_LCD_UI.h</FilePath>
+            </File>
+            <File>
               <FileName>bsp_XPT2046.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\Bsp\XPT2046\bsp_XPT2046.c</FilePath>

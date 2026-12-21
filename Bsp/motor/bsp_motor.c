@@ -2,112 +2,135 @@
 #include "main.h"
 #include <stdio.h>
 
-/* ================= 主轴电机：TSDA-C11A 脉冲/方向控制 =================
- * 接线：共阳极接法——CN3 的 PUL+ / DIR+ / ENA+ 接 +5V，PUL- / DIR- / ENA-
- *       分别接 PD12 / PB1 / PD3（经 3.3V→5V 电平转换，高电平须达到约 5V）。
+/* ================= 三轴主轴电机：脉冲/方向控制 =================
+ * 驱动器：M1 = TSDA-C11A 伺服驱动器，M2/M3 = 雷赛 CL57C 闭环步进驱动器。
+ * 接线：共阳极接法——三台驱动器的 PUL+ / DIR+ / ENA+ 接 +5V，
+ *       PUL- / DIR- 接 MCU（经 3.3V→5V 电平转换），ENA+ / ENA- 直接短接 +5V，
+ *       驱动器常使能，不再由 MCU 控制。
  *       GPIO 高 → 光耦截止、驱动器正负端压差低；GPIO 低 → 光耦导通、压差高。
  *       - PUL-：空闲保持高（无脉冲），运行时 10kHz 方波，低电平 30µs 为导通段
  *       - DIR-：GPIO 高 = 压差低 = 正转，GPIO 低 = 压差高 = 反转
- *       - ENA-：GPIO 高 = 压差低 = 使能，GPIO 低 = 压差高 = 失能
- * 若实测方向或使能相反，把对应的 LEVEL 宏改成相反电平即可。
- * 按键：KEY_1(PA0) 正转、KEY_2(PA1) 反转，两键都不按（或同时按下）停止。
- * 速度：10kHz ÷ 10000 脉冲/圈 = 1 圈/秒 = 60RPM（电子齿轮 1:1 时）
+ * 引脚：M1(TSDA)  PUL=PD12(TIM4_CH1) DIR=PB1
+ *       M2(CL57C) PUL=PC6 (TIM3_CH1) DIR=PB0
+ *       M3(CL57C) PUL=PC7 (TIM3_CH2) DIR=PB5
+ * CL57C：拨码需拨到 5V 档（出厂默认 24V）、SW7=off 单脉冲、SW6=off 闭环；
+ *        脉宽 ≥2.5µs、DIR 建立 ≥5µs，本代码 30µs/70µs、1ms 均满足。
+ * 速度：TSDA 侧 10000 脉冲/圈 → 10kHz = 60RPM；
+ *       CL57C 默认 1600 脉冲/圈 → 10kHz = 375RPM（按细分设定）。
  ******************************************************************************/
 #define MOTOR_PULSE_HZ           10000UL
-#define MOTOR_TIM_CLK_HZ         84000000UL                   // TIM4 挂 APB1，定时器时钟 = 42MHz × 2
+#define MOTOR_TIM_CLK_HZ         84000000UL                   // TIM3/TIM4 挂 APB1，定时器时钟 = 42MHz × 2
 #define MOTOR_TIM_PERIOD         (MOTOR_TIM_CLK_HZ / MOTOR_PULSE_HZ - 1U)
 #define MOTOR_CCR_IDLE           (MOTOR_TIM_PERIOD + 1U)      // CCR > ARR：PWM 恒高（PUL- 高、光耦截止，无脉冲）
-#define MOTOR_CCR_RUN            ((MOTOR_TIM_PERIOD + 1U) * 7U / 10U) // 70% 占空比（GPIO 高 70µs、低 30µs，低电平段光耦导通）
+#define MOTOR_CCR_RUN            ((MOTOR_TIM_PERIOD + 1U) * 7U / 10U) // 70% 占空比（GPIO 高 70µs、低 30µs）
 
-#define MOTOR_PUL_GPIO_Port      GPIOD
-#define MOTOR_PUL_Pin            GPIO_PIN_12                  // TIM4_CH1，AF2
-#define MOTOR_DIR_GPIO_Port      GPIOB
-#define MOTOR_DIR_Pin            GPIO_PIN_1
-#define MOTOR_ENA_GPIO_Port      GPIOD
-#define MOTOR_ENA_Pin            GPIO_PIN_3
+#define MOTOR_DIR_FORWARD_LEVEL  GPIO_PIN_SET                  // DIR- 高 = 压差低 = 正转
+#define MOTOR_DIR_REVERSE_LEVEL  GPIO_PIN_RESET                // DIR- 低 = 压差高 = 反转
 
-#define MOTOR_DIR_FORWARD_LEVEL  GPIO_PIN_SET                  // DIR- 高 = 压差低 = 正转(CCW)
-#define MOTOR_DIR_REVERSE_LEVEL  GPIO_PIN_RESET                // DIR- 低 = 压差高 = 反转(CW)
-#define MOTOR_ENA_ENABLE_LEVEL   GPIO_PIN_SET                  // ENA- 高 = 压差低 = 使能
-#define MOTOR_ENA_DISABLE_LEVEL  GPIO_PIN_RESET                // ENA- 低 = 压差高 = 失能(自由)
+typedef struct
+{
+    GPIO_TypeDef     *pulPort;
+    uint16_t          pulPin;
+    uint8_t           pulAF;
+    volatile uint32_t *ccr;                                   // 对应定时器通道的比较寄存器
+    GPIO_TypeDef     *dirPort;
+    uint16_t          dirPin;
+} MotorPinDef;
 
-/* ================= 主轴电机：脉冲位置控制 ================= */
+static const MotorPinDef sMotorPin[MOTOR_NUM] =
+{
+    { GPIOD, GPIO_PIN_12, GPIO_AF2_TIM4, &TIM4->CCR1, GPIOB, GPIO_PIN_1 },
+    { GPIOC, GPIO_PIN_6,  GPIO_AF2_TIM3, &TIM3->CCR1, GPIOB, GPIO_PIN_0 },
+    { GPIOC, GPIO_PIN_7,  GPIO_AF2_TIM3, &TIM3->CCR2, GPIOB, GPIO_PIN_5 },
+};
+
+static int8_t sMotorDir[MOTOR_NUM] = {0, 0, 0};               // 各电机当前方向
+
 void Motor_Init(void)
 {
     GPIO_InitTypeDef gpio = {0};
 
     __HAL_RCC_GPIOB_CLK_ENABLE();
+    __HAL_RCC_GPIOC_CLK_ENABLE();
     __HAL_RCC_GPIOD_CLK_ENABLE();
+    __HAL_RCC_TIM3_CLK_ENABLE();
     __HAL_RCC_TIM4_CLK_ENABLE();
 
-    // DIR：PB1 推挽输出，初始正转（GPIO 高 → 驱动器压差低）
-    HAL_GPIO_WritePin(MOTOR_DIR_GPIO_Port, MOTOR_DIR_Pin, MOTOR_DIR_FORWARD_LEVEL);
-    gpio.Pin   = MOTOR_DIR_Pin;
-    gpio.Mode  = GPIO_MODE_OUTPUT_PP;
-    gpio.Pull  = GPIO_NOPULL;
-    gpio.Speed = GPIO_SPEED_FREQ_HIGH;
-    HAL_GPIO_Init(MOTOR_DIR_GPIO_Port, &gpio);
+    for (uint8_t i = 0; i < MOTOR_NUM; i++)
+    {
+        // DIR：推挽输出，初始正转
+        HAL_GPIO_WritePin(sMotorPin[i].dirPort, sMotorPin[i].dirPin, MOTOR_DIR_FORWARD_LEVEL);
+        gpio.Pin   = sMotorPin[i].dirPin;
+        gpio.Mode  = GPIO_MODE_OUTPUT_PP;
+        gpio.Pull  = GPIO_NOPULL;
+        gpio.Speed = GPIO_SPEED_FREQ_HIGH;
+        HAL_GPIO_Init(sMotorPin[i].dirPort, &gpio);
 
-    // ENA：PD3 推挽输出，初始失能（GPIO 低 → 驱动器压差高）
-    HAL_GPIO_WritePin(MOTOR_ENA_GPIO_Port, MOTOR_ENA_Pin, MOTOR_ENA_DISABLE_LEVEL);
-    gpio.Pin   = MOTOR_ENA_Pin;
-    HAL_GPIO_Init(MOTOR_ENA_GPIO_Port, &gpio);
+        // PUL：复用为定时器通道
+        gpio.Pin       = sMotorPin[i].pulPin;
+        gpio.Mode      = GPIO_MODE_AF_PP;
+        gpio.Pull      = GPIO_NOPULL;
+        gpio.Speed     = GPIO_SPEED_FREQ_VERY_HIGH;
+        gpio.Alternate = sMotorPin[i].pulAF;
+        HAL_GPIO_Init(sMotorPin[i].pulPort, &gpio);
+    }
 
-    // PUL：PD12 复用为 TIM4_CH1（接 PUL-）
-    gpio.Pin       = MOTOR_PUL_Pin;
-    gpio.Mode      = GPIO_MODE_AF_PP;
-    gpio.Pull      = GPIO_NOPULL;
-    gpio.Speed     = GPIO_SPEED_FREQ_VERY_HIGH;
-    gpio.Alternate = GPIO_AF2_TIM4;
-    HAL_GPIO_Init(MOTOR_PUL_GPIO_Port, &gpio);
-
-    // TIM4 通道1：PWM 模式1，空闲时 GPIO 恒高（驱动器侧压差低，无脉冲）
+    // TIM4 通道1（M1，PD12）：PWM 模式1，空闲输出恒高
     TIM4->CR1   = 0;
     TIM4->PSC   = 0;
     TIM4->ARR   = MOTOR_TIM_PERIOD;
     TIM4->CCR1  = MOTOR_CCR_IDLE;
-    TIM4->CCMR1 = TIM_CCMR1_OC1PE | (0x6UL << TIM_CCMR1_OC1M_Pos);  // PWM1 + 预装载
-    TIM4->CCER  = TIM_CCER_CC1E;                                    // 高电平有效
-    TIM4->EGR   = TIM_EGR_UG;                                       // 立即装入
-    TIM4->CR1   = TIM_CR1_ARPE | TIM_CR1_CEN;                       // 启动计数
+    TIM4->CCMR1 = TIM_CCMR1_OC1PE | (0x6UL << TIM_CCMR1_OC1M_Pos);
+    TIM4->CCER  = TIM_CCER_CC1E;
+    TIM4->EGR   = TIM_EGR_UG;
+    TIM4->CR1   = TIM_CR1_ARPE | TIM_CR1_CEN;
+
+    // TIM3 通道1/2（M2/M3，PC6/PC7）：同一频率、同一占空比
+    TIM3->CR1   = 0;
+    TIM3->PSC   = 0;
+    TIM3->ARR   = MOTOR_TIM_PERIOD;
+    TIM3->CCR1  = MOTOR_CCR_IDLE;
+    TIM3->CCR2  = MOTOR_CCR_IDLE;
+    TIM3->CCMR1 = TIM_CCMR1_OC1PE | (0x6UL << TIM_CCMR1_OC1M_Pos)
+                | TIM_CCMR1_OC2PE | (0x6UL << TIM_CCMR1_OC2M_Pos);
+    TIM3->CCER  = TIM_CCER_CC1E | TIM_CCER_CC2E;
+    TIM3->EGR   = TIM_EGR_UG;
+    TIM3->CR1   = TIM_CR1_ARPE | TIM_CR1_CEN;
 }
 
-void Motor_SetRun(int8_t dir)                 // dir: 1-正转, -1-反转, 0-停止
+void Motor_SetRun(uint8_t id, int8_t dir)                 // id: 0~2, dir: 1-正转, -1-反转, 0-停止
 {
-    static int8_t lastDir = 0;
+    if (id >= MOTOR_NUM) return;
 
     if (dir == 0)
     {
-        TIM4->CCR1 = MOTOR_CCR_IDLE;                                // 先停脉冲
-        HAL_GPIO_WritePin(MOTOR_ENA_GPIO_Port, MOTOR_ENA_Pin, MOTOR_ENA_DISABLE_LEVEL);
-        lastDir = 0;
-        printf("MOTOR: STOP\r");
+        *sMotorPin[id].ccr = MOTOR_CCR_IDLE;                          // 停止脉冲
+        sMotorDir[id] = 0;
+        printf("MOTOR%u: STOP\r", (unsigned)(id + 1));
         return;
     }
 
-    if (dir == lastDir) return;                                    // 方向未变化，无需重复操作
+    if (dir == sMotorDir[id]) return;                                 // 方向未变化，无需重复操作
 
-    TIM4->CCR1 = MOTOR_CCR_IDLE;                                   // 换向前先停脉冲
-    HAL_Delay(2);                                                  // 等当前 PWM 周期走完
-    HAL_GPIO_WritePin(MOTOR_DIR_GPIO_Port, MOTOR_DIR_Pin,
+    *sMotorPin[id].ccr = MOTOR_CCR_IDLE;                              // 换向前先停脉冲
+    HAL_Delay(2);                                                     // 等当前 PWM 周期走完
+    HAL_GPIO_WritePin(sMotorPin[id].dirPort, sMotorPin[id].dirPin,
                       dir > 0 ? MOTOR_DIR_FORWARD_LEVEL : MOTOR_DIR_REVERSE_LEVEL);
-    HAL_Delay(1);                                                  // 方向建立时间（手册要求 ≥5µs）
+    HAL_Delay(1);                                                     // 方向建立时间（手册要求 ≥5µs）
 
-    if (lastDir == 0)                                              // 从停止状态启动，需要先使能
-    {
-        HAL_GPIO_WritePin(MOTOR_ENA_GPIO_Port, MOTOR_ENA_Pin, MOTOR_ENA_ENABLE_LEVEL);
-        HAL_Delay(20);                                             // 等驱动器使能完成
-    }
+    *sMotorPin[id].ccr = MOTOR_CCR_RUN;                               // 输出脉冲
+    sMotorDir[id] = dir;
+    printf("MOTOR%u: RUN %s\r", (unsigned)(id + 1), dir > 0 ? "FWD" : "REV");
+}
 
-    TIM4->CCR1 = MOTOR_CCR_RUN;                                    // 输出脉冲
-    lastDir = dir;
-    if (dir > 0) printf("MOTOR: RUN FWD\r");
-    else         printf("MOTOR: RUN REV\r");
+int8_t Motor_GetState(uint8_t id)
+{
+    if (id >= MOTOR_NUM) return 0;
+    return sMotorDir[id];
 }
 
 void Motor_KeyScan(void)
 {
-    static int8_t   motorDir    = 0;                          // 当前运行方向：1-正转, -1-反转, 0-停止
     static uint16_t motorKeyCnt = 0;
     uint8_t keyFwd = (HAL_GPIO_ReadPin(KEY_1_GPIO_Port, KEY_1_Pin) == GPIO_PIN_SET) ? 1 : 0;  // KEY_1 按下为高
     uint8_t keyRev = (HAL_GPIO_ReadPin(KEY_2_GPIO_Port, KEY_2_Pin) == GPIO_PIN_RESET) ? 1 : 0; // KEY_2 按下为低
@@ -117,13 +140,12 @@ void Motor_KeyScan(void)
     else if (keyRev && !keyFwd) motorWant = -1;
     else                        motorWant = 0;                // 都不按或两键同时按下：停止
 
-    if (motorWant != motorDir)
+    if (motorWant != sMotorDir[0])                            // 按键只控制 M1
     {
         if (++motorKeyCnt >= 20)
         {
             motorKeyCnt = 0;
-            motorDir = motorWant;
-            Motor_SetRun(motorDir);
+            Motor_SetRun(0, motorWant);
         }
     }
     else
