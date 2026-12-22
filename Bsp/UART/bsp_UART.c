@@ -60,6 +60,9 @@ static void delay_ms(uint16_t ms)
 static xUSATR_TypeDef  xUART1 = { 0 };                      // 定义 UART1 的收发结构体
 static uint8_t uaUART1RxData[UART1_RX_BUF_SIZE];            // 定义 UART1 的接收缓存
 static uint8_t uaUART1TxFiFoData[UART1_TX_BUF_SIZE];        // 定义 UART1 的发送缓存
+static uint8_t uaUART1RxRing[UART1_RX_BUF_SIZE];            // 定义 UART1 字节流接收环形缓存（防并发覆盖与丢帧）
+static volatile uint16_t uart1RxRingHead = 0U;              // 中断写入位置
+static volatile uint16_t uart1RxRingTail = 0U;              // 主循环消费位置
 static uint8_t uart1TextOutputEnabled = 1U;                // USB协议模式下关闭printf文本输出
 
 /******************************************************************************
@@ -146,6 +149,8 @@ void UART1_Init(uint32_t ulBaudrate)
     // 关联缓冲区
     xUART1.puRxData = uaUART1RxData;                            // 关联接收缓冲区的地址
     xUART1.puTxFiFoData = uaUART1TxFiFoData;                    // 关联发送缓冲区的地址
+    uart1RxRingHead = 0U;
+    uart1RxRingTail = 0U;
     // 输出提示
     printf("\r\r\r===========  STM32F407VE 外设 初始化报告 ===========\r");                   // 输出到串口助手
     SystemCoreClockUpdate();                                                                  // 更新一下系统运行频率变量
@@ -169,47 +174,55 @@ void UART1_SetTextOutputEnabled(uint8_t enabled)
 void USART1_IRQHandler(void)
 {
     static uint16_t cnt = 0;                                         // 接收字节数累计：每一帧数据已接收到的字节数
-    static uint8_t  rxTemp[UART1_RX_BUF_SIZE];                       // 接收数据缓存数组：每新接收１个字节，先顺序存放到这里，当一帧接收完(发生空闲中断), 再转存到全局变量：xUSART.puRxData[xx]中；
+    static uint8_t  rxTemp[UART1_RX_BUF_SIZE];                       // 兼容旧版空闲中断整包接收缓存
+    uint32_t sr = USART1->SR;
 
     // 发送中断：用于把环形缓冲的数据，逐字节发出
-    if ((USART1->SR & 1 << 7) && (USART1->CR1 & 1 << 7))             // 检查TXE(发送数据寄存器空)、TXEIE(发送缓冲区空中断使能)
+    if ((sr & (0x01U << 7)) && (USART1->CR1 & (0x01U << 7)))         // 检查TXE(发送数据寄存器空)、TXEIE(发送缓冲区空中断使能)
     {
         USART1->DR = xUART1.puTxFiFoData[xUART1.usTxFiFoTail++];     // 把要发送的字节，放入USART的发送寄存器
         if (xUART1.usTxFiFoTail == UART1_TX_BUF_SIZE)                // 如果数据指针到了尾部，就重新标记到0
             xUART1.usTxFiFoTail = 0;
         if (xUART1.usTxFiFoTail == xUART1.usTxFiFoData)
-            USART1->CR1 &= ~(0x01 << 7);                             // 已发送完成，关闭发送缓冲区空置中断 TXEIE
-        return;
+            USART1->CR1 &= ~(0x01U << 7);                            // 已发送完成，关闭发送缓冲区空置中断 TXEIE
     }
 
-    // 接收中断：用于逐个字节接收，存放到临时缓存
-    if (USART1->SR & (0x01 << 5))                                    // 检查RXNE(读数据寄存器非空标志位); RXNE中断清理方法：读DR时自动清理；
+    // 接收中断：逐字节推入无锁环形流缓存，同时兼容旧版空闲帧缓存
+    if (sr & (0x01U << 5))                                           // 检查RXNE(读数据寄存器非空标志位); 读DR自动清理
     {
-        if ((cnt >= UART1_RX_BUF_SIZE))//||(xUART1.ReceivedFlag==1   // 判断1: 当前帧已接收到的数据量，已满(缓存区), 为避免溢出，本包后面接收到的数据直接舍弃．
+        uint8_t byte = (uint8_t)(USART1->DR & 0xFFU);
+        uint16_t nextHead = (uint16_t)(uart1RxRingHead + 1U);
+
+        if (nextHead >= UART1_RX_BUF_SIZE)
+            nextHead = 0U;
+        if (nextHead != uart1RxRingTail)
         {
-            // 判断2: 如果之前接收好的数据包还没处理，就放弃新数据，即，新数据帧不能覆盖旧数据帧，直至旧数据帧被处理．缺点：数据传输过快于处理速度时会掉包；好处：机制清晰，易于调试
-            printf("警告：UART1单帧接收量，已超出接收缓存大小\r!");
-            USART1->DR;                                              // 读取数据寄存器的数据，但不保存．主要作用：读DR时自动清理接收中断标志；
-            return;
+            uaUART1RxRing[uart1RxRingHead] = byte;
+            uart1RxRingHead = nextHead;
         }
-        rxTemp[cnt++] = USART1->DR ;                                 // 把新收到的字节数据，顺序存放到RXTemp数组中；注意：读取DR时自动清零中断位；
-        return;
+        if (cnt < UART1_RX_BUF_SIZE)
+            rxTemp[cnt++] = byte;
     }
-
-    // 空闲中断：用于判断一帧数据结束，整理数据到外部备读
-    if (USART1->SR & (0x01 << 4))                                    // 检查IDLE(空闲中断标志位); IDLE中断标志清理方法：序列清零，USART1 ->SR;  USART1 ->DR;
+    else if (sr & (0x01U << 3))                                      // 溢出错误 ORE：读 DR 清标志，防止持续触发中断
     {
-        xUART1.usRxNum  = 0;                                         // 把接收到的数据字节数清0
-        memcpy(xUART1.puRxData, rxTemp, UART1_RX_BUF_SIZE);          // 把本帧接收到的数据，存入到结构体的数组成员xUARTx.puRxData中, 等待处理; 注意：复制的是整个数组，包括0值，以方便字符串输出时尾部以0作字符串结束符
-        xUART1.usRxNum  = cnt;                                       // 把接收到的字节数，存入到结构体变量xUARTx.usRxNum中；
-        cnt = 0;                                                     // 接收字节数累计器，清零; 准备下一次的接收
-        memset(rxTemp, 0, UART1_RX_BUF_SIZE);                        // 接收数据缓存数组，清零; 准备下一次的接收
-        USART1 ->SR;
-        USART1 ->DR;                                                 // 清零IDLE中断标志位!! 序列清零，顺序不能错!!
-        return;
+        (void)USART1->DR;
     }
 
-    return;
+    // 空闲中断：兼容旧版按帧读取接口
+    if (sr & (0x01U << 4))                                           // 检查IDLE(空闲中断标志位); 先读SR再读DR清零
+    {
+        if ((sr & ((0x01U << 5) | (0x01U << 3))) == 0U)
+            (void)USART1->DR;
+        if (cnt > 0U)
+        {
+            xUART1.usRxNum = 0;
+            memcpy(xUART1.puRxData, rxTemp, cnt);
+            if (cnt < UART1_RX_BUF_SIZE)
+                xUART1.puRxData[cnt] = 0;
+            xUART1.usRxNum = cnt;
+            cnt = 0;
+        }
+    }
 }
 
 /******************************************************************************
@@ -358,6 +371,39 @@ uint8_t *UART1_GetRxData(void)
 void UART1_ClearRx(void)
 {
     xUART1.usRxNum = 0 ;
+}
+
+/******************************************************************************
+ * 函  数： UART1_ReadRxStream
+ * 功  能： 从无锁接收环形缓存按顺序消费字节，不丢失主循环处理期间新到达的数据
+ * 参  数： puOut 接收输出缓冲，usMaxLen 最大读取字节数
+ * 返回值： 实际读取字节数
+ ******************************************************************************/
+uint16_t UART1_ReadRxStream(uint8_t *puOut, uint16_t usMaxLen)
+{
+    uint16_t count = 0U;
+    uint16_t tail = uart1RxRingTail;
+
+    if ((puOut == 0) || (usMaxLen == 0U))
+        return 0U;
+
+    while ((count < usMaxLen) && (tail != uart1RxRingHead))
+    {
+        puOut[count++] = uaUART1RxRing[tail++];
+        if (tail >= UART1_RX_BUF_SIZE)
+            tail = 0U;
+    }
+    uart1RxRingTail = tail;
+    return count;
+}
+
+/******************************************************************************
+ * 函  数： UART1_ResetRxStream
+ * 功  能： 清空 UART1 接收环形缓存
+ ******************************************************************************/
+void UART1_ResetRxStream(void)
+{
+    uart1RxRingTail = uart1RxRingHead;
 }
 #endif  // endif UART1_EN
 

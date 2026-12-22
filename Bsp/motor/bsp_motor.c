@@ -13,9 +13,9 @@
  * 引脚：M1(TSDA)  PUL=PD12(TIM4_CH1) DIR=PB1，TIM4 时钟 84MHz
  *       M2(CL57C) PUL=PC6 (TIM3_CH1) DIR=PB0，TIM3 时钟 84MHz
  *       M3(CL57C) PUL=PC7 (TIM8_CH2) DIR=PB5，TIM8 时钟 168MHz（独立定时器以支持独立频率）
- * 频率：每轴独立可设 1~65535Hz（uint16），默认 10kHz；占空比固定 70%。
+ * 频率：每轴独立可设 1~20000Hz（1Hz 步进，超限自动钳位至 ±20kHz），默认 10kHz；占空比固定 70%。
  * CL57C：拨码需拨到 5V 档（出厂默认 24V）、SW7=off 单脉冲、SW6=off 闭环；
- *        脉宽 ≥2.5µs、DIR 建立 ≥5µs；10kHz 时 GPIO 高 70µs / 低 30µs。
+ *        脉宽 ≥2.5µs、DIR 建立 ≥5µs；20kHz 时 GPIO 高 35µs / 低 15µs，10kHz 时高 70µs / 低 30µs。
  * 速度：TSDA 侧 10000 脉冲/圈 → 10kHz = 60RPM；
  *       CL57C 默认 1600 脉冲/圈 → 10kHz = 375RPM（按细分设定）。
  ******************************************************************************/
@@ -23,6 +23,8 @@
 #define MOTOR_DUTY_DEN          10U
 #define MOTOR_TIM_CLK_APB1      84000000UL                    // TIM3/TIM4 挂 APB1，定时器时钟 = 42MHz × 2
 #define MOTOR_TIM_CLK_APB2     168000000UL                    // TIM8 挂 APB2，定时器时钟 = 84MHz × 2
+#define MOTOR_PUL_STOP_US        50U                          // 换向前 PUL 拉高保持时间（µs，覆盖光耦关断）
+#define MOTOR_DIR_SETUP_US       50U                          // DIR 翻转到重启脉冲前的建立时间（µs，手册要求 ≥5µs）
 
 #define MOTOR_DIR_FORWARD_LEVEL  GPIO_PIN_SET                  // DIR- 高 = 压差低 = 正转
 #define MOTOR_DIR_REVERSE_LEVEL  GPIO_PIN_RESET                // DIR- 低 = 压差高 = 反转
@@ -82,6 +84,54 @@ static void Motor_PulToTimer(uint8_t id)
     HAL_GPIO_Init(sMotorPin[id].pulPort, &gpio);
 }
 
+/* 基于 SysTick 的微秒级短延时（用于换向 PUL 保持与 DIR 建立，避免毫秒级阻塞主循环）。 */
+static void Motor_DelayUs(uint32_t us)
+{
+    uint32_t ticksPerUs = SystemCoreClock / 1000000UL;
+
+    if (ticksPerUs == 0U)
+        ticksPerUs = 168U;
+
+    if (((SysTick->CTRL & SysTick_CTRL_ENABLE_Msk) != 0U) && (SysTick->LOAD != 0U))
+    {
+        uint32_t reload = SysTick->LOAD + 1U;
+        uint32_t target = us * ticksPerUs;
+        uint32_t elapsed = 0U;
+        uint32_t prev = SysTick->VAL;
+
+        while (elapsed < target)
+        {
+            uint32_t cur = SysTick->VAL;
+            uint32_t delta = (prev >= cur) ? (prev - cur) : (prev + reload - cur);
+            elapsed += delta;
+            prev = cur;
+        }
+    }
+    else
+    {
+        volatile uint32_t loops = us * (ticksPerUs / 4U);
+        while (loops-- > 0U)
+        {
+        }
+    }
+}
+
+/* 对带符号目标速度进行 ±MOTOR_FREQ_MAX_HZ 钳位（避免 INT32_MIN 取负溢出）。 */
+static int32_t Motor_ClampSignedSpeed(int32_t speedHz, uint8_t *clamped)
+{
+    if (speedHz > (int32_t)MOTOR_FREQ_MAX_HZ)
+    {
+        if (clamped != 0) *clamped = 1U;
+        return (int32_t)MOTOR_FREQ_MAX_HZ;
+    }
+    if (speedHz < -(int32_t)MOTOR_FREQ_MAX_HZ)
+    {
+        if (clamped != 0) *clamped = 1U;
+        return -(int32_t)MOTOR_FREQ_MAX_HZ;
+    }
+    return speedHz;
+}
+
 /* 根据频率（Hz）计算 PSC 与 ARR+1（自动选择预分频，使 ARR 落在 16 位范围内）。 */
 static void Motor_CalcPeriod(uint32_t timClk, uint32_t hz, uint32_t *psc, uint32_t *arrPlus1)
 {
@@ -100,27 +150,83 @@ static void Motor_CalcPeriod(uint32_t timClk, uint32_t hz, uint32_t *psc, uint32
     *arrPlus1 = (uint32_t)ticks;
 }
 
-/* 写入某轴频率：停止状态强制更新立即生效；运行中只写预装载，下一个更新周期整体切换。 */
-static void Motor_ApplyFrequency(uint8_t id, uint32_t hz, uint8_t forceUpdate)
+/* 写入某轴频率与期望占空比状态（显式传入 running，不依赖可能滞后的 sMotorDir）：
+ * - forceUpdate=1：用于停止态或引脚已切为 GPIO 高电平期间，立即 UG 装载并清 CNT=0；
+ * - forceUpdate=0：用于运行中平滑改频，加 TIM_CR1_UDIS 保证 PSC/ARR/CCR 同周期原子生效。 */
+static void Motor_ApplyFrequency(uint8_t id, uint32_t hz, uint8_t running, uint8_t forceUpdate)
 {
     uint32_t psc;
     uint32_t arrPlus1;
+    uint32_t ccrVal;
     const MotorPinDef *p = &sMotorPin[id];
 
     if (hz < MOTOR_FREQ_MIN_HZ) hz = MOTOR_FREQ_MIN_HZ;
     if (hz > MOTOR_FREQ_MAX_HZ) hz = MOTOR_FREQ_MAX_HZ;
 
     Motor_CalcPeriod(p->timClk, hz, &psc, &arrPlus1);
+    ccrVal = (running != 0U)
+           ? ((arrPlus1 * MOTOR_DUTY_NUM) / MOTOR_DUTY_DEN)                   // 运行：70% 高、30% 低
+           : arrPlus1;                                                        // 停止：CCR=ARR+1 恒高
+
+    if (forceUpdate != 0U)
+    {
+        p->tim->CR1 &= ~TIM_CR1_UDIS;
+        p->tim->PSC = psc;
+        p->tim->ARR = arrPlus1 - 1U;
+        *p->ccr = ccrVal;
+        p->tim->EGR = TIM_EGR_UG;
+    }
+    else
+    {
+        uint32_t oldFreq = sMotorFreq[id];
+        uint32_t oldRunCcr = (sMotorArrPlus1[id] * MOTOR_DUTY_NUM) / MOTOR_DUTY_DEN;
+        uint32_t primask = __get_PRIMASK();
+
+        __disable_irq();
+        if ((running != 0U) && (oldFreq < 50U) && ((p->tim->CNT + 100U) < oldRunCcr))
+        {
+            /* 低频运行且当前处于高电平光耦截止段：立即 UG 切换，避免低频下改频滞后一个长周期 */
+            p->tim->CR1 &= ~TIM_CR1_UDIS;
+            p->tim->PSC = psc;
+            p->tim->ARR = arrPlus1 - 1U;
+            *p->ccr = ccrVal;
+            p->tim->EGR = TIM_EGR_UG;
+        }
+        else
+        {
+            p->tim->CR1 |= TIM_CR1_UDIS;
+            p->tim->PSC = psc;
+            p->tim->ARR = arrPlus1 - 1U;
+            *p->ccr = ccrVal;
+            p->tim->CR1 &= ~TIM_CR1_UDIS;
+        }
+        if (primask == 0U)
+            __enable_irq();
+    }
+
     sMotorFreq[id] = hz;
     sMotorArrPlus1[id] = arrPlus1;
+}
 
-    p->tim->PSC = psc;
-    p->tim->ARR = arrPlus1 - 1U;
-    *p->ccr = (sMotorDir[id] != 0)
-            ? ((arrPlus1 * MOTOR_DUTY_NUM) / MOTOR_DUTY_DEN)                  // 运行：70%
-            : arrPlus1;                                                       // 停止：CCR=ARR+1 恒高
-    if (forceUpdate != 0U)
-        p->tim->EGR = TIM_EGR_UG;
+/* 在 PUL 引脚已切回 GPIO 高电平的前提下，把定时器通道立即装载为空闲恒高并清零旧周期。 */
+static void Motor_TimerForceIdle(uint8_t id)
+{
+    const MotorPinDef *p = &sMotorPin[id];
+
+    p->tim->CR1 &= ~TIM_CR1_UDIS;
+    *p->ccr = sMotorArrPlus1[id];
+    p->tim->EGR = TIM_EGR_UG;
+}
+
+/* 装载运行占空比并清零 CNT=0（此时 CNT<CCR 通道输出高电平），随后无毛刺切回定时器复用输出。 */
+static void Motor_StartTimerOutput(uint8_t id)
+{
+    const MotorPinDef *p = &sMotorPin[id];
+
+    p->tim->CR1 &= ~TIM_CR1_UDIS;
+    *p->ccr = (sMotorArrPlus1[id] * MOTOR_DUTY_NUM) / MOTOR_DUTY_DEN;
+    p->tim->EGR = TIM_EGR_UG;
+    Motor_PulToTimer(id);
 }
 
 static void Motor_TimerSetup(uint8_t id)
@@ -143,7 +249,7 @@ static void Motor_TimerSetup(uint8_t id)
     if (sMotorPin[id].advanced != 0U)
         tim->BDTR = TIM_BDTR_MOE;                                             // 高级定时器主输出使能
 
-    Motor_ApplyFrequency(id, MOTOR_FREQ_DEFAULT_HZ, 1U);
+    Motor_ApplyFrequency(id, MOTOR_FREQ_DEFAULT_HZ, 0U, 1U);
     tim->CR1 = TIM_CR1_ARPE | TIM_CR1_CEN;
 }
 
@@ -189,7 +295,7 @@ void Motor_SetRun(uint8_t id, int8_t dir)                 // id: 0~2, dir: 1-正
     if (dir == 0)
     {
         Motor_PulGpioHigh(id);                                                // 立即切回普通 GPIO 高电平，停止脉冲
-        *sMotorPin[id].ccr = sMotorArrPlus1[id];
+        Motor_TimerForceIdle(id);
         sMotorDir[id] = 0;
         printf("MOTOR%u: STOP\r", (unsigned)(id + 1));
         return;
@@ -198,85 +304,108 @@ void Motor_SetRun(uint8_t id, int8_t dir)                 // id: 0~2, dir: 1-正
     if (dir == sMotorDir[id]) return;                                         // 方向未变化，无需重复操作
 
     Motor_PulGpioHigh(id);                                                    // 换向前先停脉冲（PUL- 拉高）
-    *sMotorPin[id].ccr = sMotorArrPlus1[id];
-    HAL_Delay(2);                                                             // 等当前 PWM 周期走完
+    Motor_TimerForceIdle(id);
+    Motor_DelayUs(MOTOR_PUL_STOP_US);
     HAL_GPIO_WritePin(sMotorPin[id].dirPort, sMotorPin[id].dirPin,
                       dir > 0 ? MOTOR_DIR_FORWARD_LEVEL : MOTOR_DIR_REVERSE_LEVEL);
-    HAL_Delay(1);                                                             // 方向建立时间（手册要求 ≥5µs）
+    Motor_DelayUs(MOTOR_DIR_SETUP_US);
 
-    *sMotorPin[id].ccr = (sMotorArrPlus1[id] * MOTOR_DUTY_NUM) / MOTOR_DUTY_DEN; // 装入运行占空比（预装载）
-    Motor_PulToTimer(id);                                                     // PUL 切回定时器通道输出脉冲
+    Motor_StartTimerOutput(id);                                               // 装载运行占空比并无毛刺切回定时器
     sMotorDir[id] = dir;
     printf("MOTOR%u: RUN %s\r", (unsigned)(id + 1), dir > 0 ? "FWD" : "REV");
 }
 
-void Motor_SetAll(const int8_t dirs[MOTOR_NUM], const uint32_t freqHz[MOTOR_NUM])
+uint8_t Motor_SetSpeedAll(const int32_t speedsHz[MOTOR_NUM])
 {
-    int8_t target[MOTOR_NUM];
-    uint8_t hasDirChange = 0;
+    int8_t   targetDir[MOTOR_NUM];
+    uint32_t targetFreq[MOTOR_NUM];
+    uint8_t  hasDirChange = 0U;
+    uint8_t  clamped = 0U;
 
-    if (dirs == 0) return;
+    if (speedsHz == 0) return 0U;
 
     for (uint8_t i = 0; i < MOTOR_NUM; i++)
     {
-        int8_t d = dirs[i];
-        if (d > 0)      d = 1;
-        else if (d < 0) d = -1;
-        else            d = 0;
-        target[i] = d;
+        int32_t spd = Motor_ClampSignedSpeed(speedsHz[i], &clamped);
+        if (spd > 0)
+        {
+            targetDir[i] = 1;
+            targetFreq[i] = (uint32_t)spd;
+        }
+        else if (spd < 0)
+        {
+            targetDir[i] = -1;
+            targetFreq[i] = (uint32_t)(-spd);
+        }
+        else
+        {
+            targetDir[i] = 0;
+            targetFreq[i] = sMotorFreq[i];
+        }
     }
 
-    // 1) 方向变化的轴先同时停脉冲；同方向的轴只更新频率（运行中走预装载，停止态强制更新）
+    // 1) 方向变化的轴先同时停脉冲并清旧周期；同向运行轴直接平滑更新频率
     for (uint8_t i = 0; i < MOTOR_NUM; i++)
     {
-        uint8_t freqChanged = (freqHz != 0) && (freqHz[i] != 0U) && (freqHz[i] != sMotorFreq[i]);
-
-        if (target[i] == sMotorDir[i])
+        if (targetDir[i] == sMotorDir[i])
         {
-            if (freqChanged)
-                Motor_ApplyFrequency(i, freqHz[i], (sMotorDir[i] == 0) ? 1U : 0U);
+            if ((targetDir[i] != 0) && (targetFreq[i] != sMotorFreq[i]))
+                Motor_ApplyFrequency(i, targetFreq[i], 1U, 0U);
             continue;
         }
 
         Motor_PulGpioHigh(i);
-        *sMotorPin[i].ccr = sMotorArrPlus1[i];
+        if ((targetDir[i] != 0) && (targetFreq[i] != sMotorFreq[i]))
+            Motor_ApplyFrequency(i, targetFreq[i], 0U, 1U);                   // 显式按空闲态装载新频率并 UG
+        else
+            Motor_TimerForceIdle(i);
 
-        if (freqChanged)
-            Motor_ApplyFrequency(i, freqHz[i], 1U);                   // 引脚已切回 GPIO，强制装入新频率
-
-        if (target[i] == 0)
+        if (targetDir[i] == 0)
         {
             sMotorDir[i] = 0;
             printf("MOTOR%u: STOP\r", (unsigned)(i + 1));
         }
         else
         {
-            hasDirChange = 1;
+            hasDirChange = 1U;
         }
     }
 
-    if (!hasDirChange) return;                                        // 没有需要启动/换向的轴
+    if (hasDirChange == 0U) return clamped;
 
-    HAL_Delay(2);                                                     // 等当前 PWM 周期走完（三轴共用一次）
+    // 2) 三轴共用一次 PUL 保持延时，再同步翻转 DIR 引脚
+    Motor_DelayUs(MOTOR_PUL_STOP_US);
     for (uint8_t i = 0; i < MOTOR_NUM; i++)
     {
-        if ((target[i] != 0) && (target[i] != sMotorDir[i]))
+        if ((targetDir[i] != 0) && (targetDir[i] != sMotorDir[i]))
         {
             HAL_GPIO_WritePin(sMotorPin[i].dirPort, sMotorPin[i].dirPin,
-                              target[i] > 0 ? MOTOR_DIR_FORWARD_LEVEL : MOTOR_DIR_REVERSE_LEVEL);
+                              targetDir[i] > 0 ? MOTOR_DIR_FORWARD_LEVEL : MOTOR_DIR_REVERSE_LEVEL);
         }
     }
 
-    HAL_Delay(1);                                                     // 方向建立时间 ≥5µs（三轴共用一次）
+    // 3) 三轴共用一次 DIR 建立延时，再无毛刺同步启动输出
+    Motor_DelayUs(MOTOR_DIR_SETUP_US);
     for (uint8_t i = 0; i < MOTOR_NUM; i++)
     {
-        if ((target[i] != 0) && (target[i] != sMotorDir[i]))
+        if ((targetDir[i] != 0) && (targetDir[i] != sMotorDir[i]))
         {
-            *sMotorPin[i].ccr = (sMotorArrPlus1[i] * MOTOR_DUTY_NUM) / MOTOR_DUTY_DEN; // 按该轴频率装运行占空比
-            Motor_PulToTimer(i);                                      // 切回定时器通道，开始输出脉冲
-            sMotorDir[i] = target[i];
-            printf("MOTOR%u: RUN %s\r", (unsigned)(i + 1), target[i] > 0 ? "FWD" : "REV");
+            Motor_StartTimerOutput(i);
+            sMotorDir[i] = targetDir[i];
+            printf("MOTOR%u: RUN %s\r", (unsigned)(i + 1), targetDir[i] > 0 ? "FWD" : "REV");
         }
+    }
+
+    return clamped;
+}
+
+void Motor_StopAndResetFreq(void)
+{
+    for (uint8_t i = 0; i < MOTOR_NUM; i++)
+    {
+        Motor_PulGpioHigh(i);
+        sMotorDir[i] = 0;
+        Motor_ApplyFrequency(i, MOTOR_FREQ_DEFAULT_HZ, 0U, 1U);
     }
 }
 
@@ -284,6 +413,20 @@ int8_t Motor_GetState(uint8_t id)
 {
     if (id >= MOTOR_NUM) return 0;
     return sMotorDir[id];
+}
+
+uint32_t Motor_GetFreq(uint8_t id)
+{
+    if (id >= MOTOR_NUM) return 0U;
+    return sMotorFreq[id];
+}
+
+int32_t Motor_GetSignedSpeed(uint8_t id)
+{
+    if (id >= MOTOR_NUM) return 0;
+    if (sMotorDir[id] > 0) return (int32_t)sMotorFreq[id];
+    if (sMotorDir[id] < 0) return -(int32_t)sMotorFreq[id];
+    return 0;
 }
 
 void Motor_SetRemoteMode(uint8_t active)

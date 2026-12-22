@@ -313,7 +313,7 @@ int main(void)
         /** 触摸检查 **/
         //XPT2046_TouchHandler();                                            // 触摸屏状态检测：1:检测是否有按下，2:如果有按下，就处理好按下的坐标
 
-        /** USB串口协议：解析PING并返回PONG，不执行运动控制 **/
+        /** USB串口协议：处理 PING/PONG、三轴实时速度控制（MOTOR_SET/GET）与 500ms 超时保护 **/
         USBLink_Task();
 
         /** 主轴电机：KEY_1(PA0) 正转、KEY_2(PA1) 反转点动 M1，松手停按键启动项、双键同按停机（20ms 消抖） **/

@@ -122,6 +122,8 @@ uint8_t   UART1_SendAT(char *pcAT, char *pcAckString, uint16_t usTimeOutMs);    
 uint16_t  UART1_GetRxNum(void);                                                 // 获取接收到的最新一帧字节数
 uint8_t * UART1_GetRxData(void);                                                // 获取接收到的数据 (缓存的地址)
 void      UART1_ClearRx(void);                                                  // 清理接收到的数据 (清理最后一帧字节数，因为它是判断接收的标志)
+uint16_t  UART1_ReadRxStream(uint8_t *puOut, uint16_t usMaxLen);                // 从UART1无锁接收环形缓存消费字节（防并发新帧被清空/覆盖）
+void      UART1_ResetRxStream(void);                                            // 清空UART1接收环形缓存
 // UART2                                                                        
 void      UART2_Init(uint32_t ulBaudrate);                                      // 初始化串口2; GPIO引脚PA2+PA3、中断优先级、通信参数：波特率可设、8位数据、无校验、1个停止位
 void      UART2_SendData(uint8_t *puData, uint16_t usNum);                      // 发送指定数据; 参数：数据地址、字节数
