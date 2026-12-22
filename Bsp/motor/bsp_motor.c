@@ -46,6 +46,33 @@ static const MotorPinDef sMotorPin[MOTOR_NUM] =
 
 static int8_t sMotorDir[MOTOR_NUM] = {0, 0, 0};               // 各电机当前方向
 
+/* 停止状态：PUL 引脚按普通 GPIO 推挽输出高电平（共阳极下驱动器侧压差低、无脉冲），
+ * 不经过定时器输出，避免上电/空闲时定时器通道或复用切换产生任何脉冲毛刺。 */
+static void Motor_PulGpioHigh(uint8_t id)
+{
+    GPIO_InitTypeDef gpio = {0};
+
+    HAL_GPIO_WritePin(sMotorPin[id].pulPort, sMotorPin[id].pulPin, GPIO_PIN_SET);
+    gpio.Pin   = sMotorPin[id].pulPin;
+    gpio.Mode  = GPIO_MODE_OUTPUT_PP;
+    gpio.Pull  = GPIO_NOPULL;
+    gpio.Speed = GPIO_SPEED_FREQ_VERY_HIGH;
+    HAL_GPIO_Init(sMotorPin[id].pulPort, &gpio);
+}
+
+/* 运行状态：PUL 引脚切回对应定时器通道的复用推挽输出。 */
+static void Motor_PulToTimer(uint8_t id)
+{
+    GPIO_InitTypeDef gpio = {0};
+
+    gpio.Pin       = sMotorPin[id].pulPin;
+    gpio.Mode      = GPIO_MODE_AF_PP;
+    gpio.Pull      = GPIO_NOPULL;
+    gpio.Speed     = GPIO_SPEED_FREQ_VERY_HIGH;
+    gpio.Alternate = sMotorPin[id].pulAF;
+    HAL_GPIO_Init(sMotorPin[id].pulPort, &gpio);
+}
+
 void Motor_Init(void)
 {
     GPIO_InitTypeDef gpio = {0};
@@ -58,6 +85,8 @@ void Motor_Init(void)
 
     for (uint8_t i = 0; i < MOTOR_NUM; i++)
     {
+        sMotorDir[i] = 0;
+
         // DIR：推挽输出，初始正转
         HAL_GPIO_WritePin(sMotorPin[i].dirPort, sMotorPin[i].dirPin, MOTOR_DIR_FORWARD_LEVEL);
         gpio.Pin   = sMotorPin[i].dirPin;
@@ -66,16 +95,11 @@ void Motor_Init(void)
         gpio.Speed = GPIO_SPEED_FREQ_HIGH;
         HAL_GPIO_Init(sMotorPin[i].dirPort, &gpio);
 
-        // PUL：复用为定时器通道
-        gpio.Pin       = sMotorPin[i].pulPin;
-        gpio.Mode      = GPIO_MODE_AF_PP;
-        gpio.Pull      = GPIO_NOPULL;
-        gpio.Speed     = GPIO_SPEED_FREQ_VERY_HIGH;
-        gpio.Alternate = sMotorPin[i].pulAF;
-        HAL_GPIO_Init(sMotorPin[i].pulPort, &gpio);
+        // PUL：上电先按普通 GPIO 输出高电平（无脉冲），运行时再切到定时器复用
+        Motor_PulGpioHigh(i);
     }
 
-    // TIM4 通道1（M1，PD12）：PWM 模式1，空闲输出恒高
+    // TIM4 通道1（M1，PD12）：PWM 模式1，空闲 CCR > ARR 输出恒高
     TIM4->CR1   = 0;
     TIM4->PSC   = 0;
     TIM4->ARR   = MOTOR_TIM_PERIOD;
@@ -104,7 +128,8 @@ void Motor_SetRun(uint8_t id, int8_t dir)                 // id: 0~2, dir: 1-正
 
     if (dir == 0)
     {
-        *sMotorPin[id].ccr = MOTOR_CCR_IDLE;                          // 停止脉冲
+        Motor_PulGpioHigh(id);                                        // 立即切回普通 GPIO 高电平，停止脉冲
+        *sMotorPin[id].ccr = MOTOR_CCR_IDLE;
         sMotorDir[id] = 0;
         printf("MOTOR%u: STOP\r", (unsigned)(id + 1));
         return;
@@ -112,13 +137,15 @@ void Motor_SetRun(uint8_t id, int8_t dir)                 // id: 0~2, dir: 1-正
 
     if (dir == sMotorDir[id]) return;                                 // 方向未变化，无需重复操作
 
-    *sMotorPin[id].ccr = MOTOR_CCR_IDLE;                              // 换向前先停脉冲
+    Motor_PulGpioHigh(id);                                            // 换向前先停脉冲（PUL- 拉高）
+    *sMotorPin[id].ccr = MOTOR_CCR_IDLE;
     HAL_Delay(2);                                                     // 等当前 PWM 周期走完
     HAL_GPIO_WritePin(sMotorPin[id].dirPort, sMotorPin[id].dirPin,
                       dir > 0 ? MOTOR_DIR_FORWARD_LEVEL : MOTOR_DIR_REVERSE_LEVEL);
     HAL_Delay(1);                                                     // 方向建立时间（手册要求 ≥5µs）
 
-    *sMotorPin[id].ccr = MOTOR_CCR_RUN;                               // 输出脉冲
+    *sMotorPin[id].ccr = MOTOR_CCR_RUN;                               // 装入运行占空比（预装载）
+    Motor_PulToTimer(id);                                             // PUL 切回定时器通道输出脉冲
     sMotorDir[id] = dir;
     printf("MOTOR%u: RUN %s\r", (unsigned)(id + 1), dir > 0 ? "FWD" : "REV");
 }
@@ -132,6 +159,7 @@ int8_t Motor_GetState(uint8_t id)
 void Motor_KeyScan(void)
 {
     static uint16_t motorKeyCnt = 0;
+    static uint8_t  keyActive = 0;                              // M1 当前是否由实体按键按住在驱动
     uint8_t keyFwd = (HAL_GPIO_ReadPin(KEY_1_GPIO_Port, KEY_1_Pin) == GPIO_PIN_SET) ? 1 : 0;  // KEY_1 按下为高
     uint8_t keyRev = (HAL_GPIO_ReadPin(KEY_2_GPIO_Port, KEY_2_Pin) == GPIO_PIN_RESET) ? 1 : 0; // KEY_2 按下为低
     int8_t  motorWant = 0;
@@ -140,15 +168,48 @@ void Motor_KeyScan(void)
     else if (keyRev && !keyFwd) motorWant = -1;
     else                        motorWant = 0;                // 都不按或两键同时按下：停止
 
-    if (motorWant != sMotorDir[0])                            // 按键只控制 M1
+    if (motorWant != 0)                                       // 实体按键按住：点动控制 M1
+    {
+        if (!keyActive || motorWant != sMotorDir[0])
+        {
+            if (++motorKeyCnt >= 20)
+            {
+                motorKeyCnt = 0;
+                keyActive = 1;
+                Motor_SetRun(0, motorWant);
+            }
+        }
+        else
+        {
+            motorKeyCnt = 0;
+        }
+    }
+    else if (keyFwd && keyRev)                                // 两键同时按下：明确停止 M1
+    {
+        if (sMotorDir[0] != 0 || keyActive)
+        {
+            if (++motorKeyCnt >= 20)
+            {
+                motorKeyCnt = 0;
+                keyActive = 0;
+                Motor_SetRun(0, 0);
+            }
+        }
+        else
+        {
+            motorKeyCnt = 0;
+        }
+    }
+    else if (keyActive)                                       // 松开实体按键：停止由按键启动的 M1
     {
         if (++motorKeyCnt >= 20)
         {
             motorKeyCnt = 0;
-            Motor_SetRun(0, motorWant);
+            keyActive = 0;
+            Motor_SetRun(0, 0);
         }
     }
-    else
+    else                                                      // 未按实体键且非按键启动：不动，避免打断触摸按钮的保持运行
     {
         motorKeyCnt = 0;
     }
