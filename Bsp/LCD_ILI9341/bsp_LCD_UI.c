@@ -18,6 +18,8 @@
 #define UI_COL_REV_X2 239
 #define UI_TOUCH_SPLIT1  80                        // 触摸判定分界：0~79 正转
 #define UI_TOUCH_SPLIT2 160                        // 80~159 停止，160~239 反转
+#define UI_REMOTE_X     100                        // USB 独占接管提示位置（顶部标题右侧）
+#define UI_REMOTE_Y       5
 
 static void MotorUI_Btn(uint16_t x1, uint16_t x2, uint16_t y, const char *text, uint8_t len,
                         uint16_t bg, uint16_t fg)
@@ -46,6 +48,16 @@ static void MotorUI_DrawRow(uint8_t i)
 static void MotorUI_Update(void)
 {
     static int8_t shown[MOTOR_NUM] = {0, 0, 0};
+    static uint8_t shownRemote = 0;
+    uint8_t remote = Motor_IsRemoteMode();
+
+    if (remote != shownRemote)                                                // USB 独占接管提示
+    {
+        shownRemote = remote;
+        LCD_Fill(UI_REMOTE_X, UI_REMOTE_Y, UI_REMOTE_X + 55, UI_REMOTE_Y + 15, BLACK);
+        if (remote)
+            LCD_String(UI_REMOTE_X, UI_REMOTE_Y, "USB CTL", 16, YELLOW, BLACK);
+    }
 
     for (uint8_t i = 0; i < MOTOR_NUM; i++)
     {
@@ -71,6 +83,13 @@ static void MotorUI_Touch(void)
     static uint8_t releaseCnt = 0;
     uint16_t x, y;
     uint8_t i;
+
+    if (Motor_IsRemoteMode())                                                 // USB 独占接管期间禁用屏幕按钮
+    {
+        locked = 0;
+        releaseCnt = 0;
+        return;
+    }
 
     if (!XPT2046_IsPressed())                                                 // 连续两次确认松开才解锁
     {
