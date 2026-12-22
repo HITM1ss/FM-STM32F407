@@ -316,7 +316,7 @@ int main(void)
         /** USB串口协议：解析PING并返回PONG，不执行运动控制 **/
         USBLink_Task();
 
-        /** 主轴电机：KEY_1(PA0) 正转、KEY_2(PA1) 反转，都不按停止（20ms 消抖） **/
+        /** 主轴电机：KEY_1(PA0) 正转、KEY_2(PA1) 反转点动 M1，松手停按键启动项、双键同按停机（20ms 消抖） **/
         Motor_KeyScan();
 
         /** 电机触摸按钮：每20ms扫描一次 **/

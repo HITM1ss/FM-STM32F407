@@ -25,8 +25,8 @@
 <g><title>C7 — M3 PUL−（TIM3_CH2）</title><rect x="150" y="385" width="62" height="28" rx="7" fill="#ddd6fe" stroke="#7c3aed" stroke-width="1.4"/><text x="181.0" y="404.2" text-anchor="middle" font-size="15" font-weight="700" fill="#3b0764" font-family="Consolas, Microsoft YaHei, monospace">C7</text></g>
 <g><title>C8</title><rect x="84" y="418" width="62" height="28" rx="7" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.4"/><text x="115.0" y="437.2" text-anchor="middle" font-size="15" font-weight="700" fill="#64748b" font-family="Consolas, Microsoft YaHei, monospace">C8</text></g>
 <g><title>C9</title><rect x="150" y="418" width="62" height="28" rx="7" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.4"/><text x="181.0" y="437.2" text-anchor="middle" font-size="15" font-weight="700" fill="#64748b" font-family="Consolas, Microsoft YaHei, monospace">C9</text></g>
-<g><title>A9 — 调试串口 UART1 TX</title><rect x="84" y="451" width="62" height="28" rx="7" fill="#c7d2fe" stroke="#4f46e5" stroke-width="1.4"/><text x="115.0" y="470.2" text-anchor="middle" font-size="15" font-weight="700" fill="#312e81" font-family="Consolas, Microsoft YaHei, monospace">A9</text></g>
-<g><title>A10 — 调试串口 UART1 RX</title><rect x="150" y="451" width="62" height="28" rx="7" fill="#c7d2fe" stroke="#4f46e5" stroke-width="1.4"/><text x="181.0" y="470.2" text-anchor="middle" font-size="15" font-weight="700" fill="#312e81" font-family="Consolas, Microsoft YaHei, monospace">A10</text></g>
+<g><title>A9 — Nano↔F407 USBLink UART1 TX</title><rect x="84" y="451" width="62" height="28" rx="7" fill="#c7d2fe" stroke="#4f46e5" stroke-width="1.4"/><text x="115.0" y="470.2" text-anchor="middle" font-size="15" font-weight="700" fill="#312e81" font-family="Consolas, Microsoft YaHei, monospace">A9</text></g>
+<g><title>A10 — Nano↔F407 USBLink UART1 RX</title><rect x="150" y="451" width="62" height="28" rx="7" fill="#c7d2fe" stroke="#4f46e5" stroke-width="1.4"/><text x="181.0" y="470.2" text-anchor="middle" font-size="15" font-weight="700" fill="#312e81" font-family="Consolas, Microsoft YaHei, monospace">A10</text></g>
 <g><title>A8</title><rect x="84" y="484" width="62" height="28" rx="7" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.4"/><text x="115.0" y="503.2" text-anchor="middle" font-size="15" font-weight="700" fill="#64748b" font-family="Consolas, Microsoft YaHei, monospace">A8</text></g>
 <g><title>A11</title><rect x="150" y="484" width="62" height="28" rx="7" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.4"/><text x="181.0" y="503.2" text-anchor="middle" font-size="15" font-weight="700" fill="#64748b" font-family="Consolas, Microsoft YaHei, monospace">A11</text></g>
 <g><title>A12</title><rect x="84" y="517" width="62" height="28" rx="7" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.4"/><text x="115.0" y="536.2" text-anchor="middle" font-size="15" font-weight="700" fill="#64748b" font-family="Consolas, Microsoft YaHei, monospace">A12</text></g>
@@ -187,7 +187,7 @@
 <rect x="806" y="817" width="20" height="16" rx="4" fill="#fecdd3" stroke="#e11d48" stroke-width="1.4"/>
 <text x="836" y="830" font-size="15" fill="#0f172a">按键：PA0 = KEY1，PA1 = KEY2，PA4 = KEY3</text>
 <rect x="806" y="847" width="20" height="16" rx="4" fill="#c7d2fe" stroke="#4f46e5" stroke-width="1.4"/>
-<text x="836" y="860" font-size="15" fill="#0f172a">调试串口（UART1）：PA9 = TX，PA10 = RX</text>
+<text x="836" y="860" font-size="15" fill="#0f172a">USBLink 串口（UART1）：PA9 = TX，PA10 = RX（Nano↔F407 二进制链路，关闭 printf）</text>
 <rect x="806" y="877" width="20" height="16" rx="4" fill="#fef08a" stroke="#ca8a04" stroke-width="1.4"/>
 <text x="836" y="890" font-size="15" fill="#0f172a">W25Q128 字库 Flash：PA5 = SCK，PA6 = MISO，PA7 = MOSI，PC13 = CS</text>
 <rect x="806" y="907" width="20" height="16" rx="4" fill="#d9f99d" stroke="#65a30d" stroke-width="1.4"/>

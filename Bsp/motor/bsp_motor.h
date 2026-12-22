@@ -11,7 +11,7 @@ void Motor_Init(void);
 void Motor_SetRun(uint8_t id, int8_t dir);
 /* 读取指定电机当前方向：1 正转、-1 反转、0 停止。 */
 int8_t Motor_GetState(uint8_t id);
-/* 每次主循环调用，KEY1/KEY2 控制 M1 正反转，20次循环消抖。 */
+/* 每次主循环调用，KEY1/KEY2 点动控制 M1 正反转（松手停按键启动项、双键同按停机，不打断触摸保持运行），20次循环消抖。 */
 void Motor_KeyScan(void);
 
 #endif

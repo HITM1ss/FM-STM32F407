@@ -8,7 +8,8 @@
  * 每行 34 像素高、整行三等分，单键触摸区约 80×34 像素。
  */
 #define UI_Y0         218                          // 按钮区域上沿（IMU 显示压缩到其上方）
-#define UI_ROW_H       34                          // 每行按钮高度
+#define UI_ROW_H       34                          // 每行步进高度（含 2px 纵向黑缝，触摸按整行判定）
+#define UI_BTN_H       32                          // 按钮实际绘制高度（行间留 2px 黑缝与列缝一致）
 #define UI_COL_FWD_X1   0
 #define UI_COL_FWD_X2  78
 #define UI_COL_STOP_X1 81
@@ -24,8 +25,8 @@ static void MotorUI_Btn(uint16_t x1, uint16_t x2, uint16_t y, const char *text, 
     uint16_t w = (uint16_t)(x2 - x1 + 1);
     uint16_t tx = (uint16_t)(x1 + (w - (uint16_t)len * 8) / 2);               // 16号字宽 8 像素
 
-    LCD_Fill(x1, y, x2, y + UI_ROW_H - 1, bg);                                // 按钮底色
-    LCD_String(tx, y + (UI_ROW_H - 16) / 2, (char *)text, 16, fg, bg);        // 按钮文字
+    LCD_Fill(x1, y, x2, y + UI_BTN_H - 1, bg);                                // 按钮底色
+    LCD_String(tx, y + (UI_BTN_H - 16) / 2, (char *)text, 16, fg, bg);        // 按钮文字
 }
 
 static void MotorUI_DrawRow(uint8_t i)
