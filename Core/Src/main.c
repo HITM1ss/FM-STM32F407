@@ -3,20 +3,16 @@
  ** 【代码编写】  魔女开发板团队
  ** 【淘    宝】  魔女开发板 1      https://demoboard.taobao.com
  ***********************************************************************************************************************************
- ** 【实验名称】  2.8寸_显示综合 + UART2_IMU接入
+ ** 【实验名称】  STM32F407 三轴电机控制 + IMU接入 + USB串口协议
  **
  ** 【适用平台】  STM32F407 + keil5 + HAL库
  **
  ** 【 CubeMX 】  1- 无需使用CubeMX配置引脚
  **
- ** 【移植说明】  1- 复制本工程的LCD_ILI9341和W25Q128文件夹，到目标工程文件夹中;
- **               2- 添加头文件路径： Keil > Option > C/C++ > Include Paths, 添加上述两个目标文件夹的目录路径;
- **               3- 添加C文件到工程: Keil > 左侧工程管理器中双击目标文件夹 > 选择 bsp_LCD_ILI9341.c和bsp_W25Q128.c;
- **               4- 添加文件引用:    #include bsp_LCD_ILI9341.h，即哪个文件中需要使用其函数功能，就在其代码文件顶部添加引用;
- **
- ** 【代码使用】  1- 初始化：直接调用h中函数即可完成初始化。
- **               2- 文本的输出，已编写4种示范函数，可按需自行编写、修改;
- **               3- 画线画圆等图形基本函数，已编写示范函数，可在此基础上，按需编写更完善的图形函数，如显示图片、绘制按钮等.
+ ** 【代码说明】  1- 电机控制：Bsp/motor（M1 PD12/PB1、M2 PC6/PB0、M3 PC7/PB5）
+ **               2- IMU：UART2（PA2/PA3，DFRobot SEN0692）
+ **               3- USB 协议：USART1（PA9/PA10，USBLink 二进制帧）
+ **               4- LCD/触摸屏代码已移除，原屏幕占用引脚已释放
  **
  **
  **
@@ -31,9 +27,6 @@
 /* USER CODE BEGIN Includes */
 /* 所有用户代码，必须写在配对的BEGIN与END注释行之间，否则重新生成时会被删除 */
 
-#include "bsp_W25Q128.h"
-#include "bsp_LCD_ILI9341.h"
-#include "bsp_LCD_UI.h"
 #include "bsp_UART.h"
 #include "usb_link.h"
 #include "bsp_motor.h"
@@ -86,7 +79,6 @@ static float   imuAcc[3] = {0};                    // g
 static float   imuGyr[3] = {0};                    // dps
 static uint8_t imuAccOK = 0, imuGyrOK = 0;
 static uint16_t imuErrCnt = 0;
-static uint8_t  imuBaud115 = 1;                 // 1: link at 115200, 0: fell back to 9600
 static float   imuRoll = 0, imuPitch = 0;         // deg, complementary filter
 static uint8_t imuAttInit = 0;                     // 0: seed from accelerometer on next update
 
@@ -159,7 +151,6 @@ static uint8_t IMU_Parse(float out[3], float lsb)
     return 1;
 }
 
-/* fixed-width text "TAG:-123.456UNIT", integer math only (no %f, MicroLIB safe) */
 /* Probe: read VID (input reg 0x0000, expect 0x3343 per wiki). */
 static uint8_t IMU_Probe(uint8_t tries)
 {
@@ -195,45 +186,6 @@ static uint8_t IMU_Probe(uint8_t tries)
     }
     UART2_ClearRx();
     return 0;
-}
-
-static void IMU_Format(char *s, const char *tag, float val, uint8_t dec3)
-{
-    int32_t m = (int32_t)(val * 1000.0f + (val >= 0 ? 0.5f : -0.5f));
-    uint8_t neg = (m < 0) ? 1 : 0;
-    if (neg) m = -m;
-    if (dec3)
-        sprintf(s, "%s:%c%ld.%03ld", tag, neg ? '-' : ' ', (long)(m / 1000), (long)(m % 1000));
-    else
-        sprintf(s, "%s:%c%ld.%01ld", tag, neg ? '-' : ' ', (long)(m / 1000), (long)((m % 1000) / 100));
-}
-
-static void IMU_Display(void)
-{
-    char s[24];
-    if (imuAccOK)
-    {
-        IMU_Format(s, "AX", imuAcc[0], 1); LCD_String(10,  26, s, 16, GREEN, BLACK);
-        IMU_Format(s, "AY", imuAcc[1], 1); LCD_String(10,  46, s, 16, GREEN, BLACK);
-        IMU_Format(s, "AZ", imuAcc[2], 1); LCD_String(10,  66, s, 16, GREEN, BLACK);
-    }
-    if (imuGyrOK)
-    {
-        IMU_Format(s, "GX", imuGyr[0], 0); LCD_String(10,  90, s, 16, CYAN, BLACK);
-        IMU_Format(s, "GY", imuGyr[1], 0); LCD_String(10, 110, s, 16, CYAN, BLACK);
-        IMU_Format(s, "GZ", imuGyr[2], 0); LCD_String(10, 130, s, 16, CYAN, BLACK);
-    }
-    if (imuAttInit)
-    {
-        IMU_Format(s, "ROL", imuRoll,  0); LCD_String(10, 154, s, 16, YELLOW, BLACK);
-        IMU_Format(s, "PIT", imuPitch, 0); LCD_String(10, 174, s, 16, YELLOW, BLACK);
-    }
-    if (imuErrCnt > 15)
-        LCD_String(10, 196, "IMU: OFFLINE  ", 16, RED, BLACK);
-    else if (imuBaud115)
-        LCD_String(10, 196, "IMU: OK 115200", 16, YELLOW, BLACK);
-    else
-        LCD_String(10, 196, "IMU: OK 9600  ", 16, YELLOW, BLACK);
 }
 
 /* 所有用户代码，必须写在配对的BEGIN与END注释行之间，否则重新生成时会被删除 */
@@ -283,7 +235,6 @@ int main(void)
     if (!IMU_Probe(3))                          // no valid reply at 115200
     {
         UART2_Init(9600);                       // migration failed: stay at 9600
-        imuBaud115 = 0;
         IMU_Probe(2);
     }
 
@@ -291,10 +242,7 @@ int main(void)
     printf("系统运行时钟：           %d MHz\r", SystemCoreClock / 1000000);       // 输出系统运行时钟的频率，以检查是否配置正常
 
     HAL_GPIO_WritePin(LED_RED_GPIO_Port, LED_RED_Pin, GPIO_PIN_SET);              // LED控制引脚置高电平，红亮灭
-
-    W25Q128_Init();                                                               // W25Q128 初始化
-
-    LCD_UI_Init();                                                                // LCD、触摸及电机控制界面初始化
+    HAL_GPIO_WritePin(LED_BLUE_GPIO_Port, LED_BLUE_Pin, GPIO_PIN_SET);            // 蓝灯为低电平点亮，置高电平熄灭
 
     /* USER CODE END 2 */
 
@@ -310,17 +258,11 @@ int main(void)
         /** 1ms延时 **/
         HAL_Delay(1);                                                      // 1ms节拍；下方按键消抖、IMU超时和刷新周期均以此为基准
 
-        /** 触摸检查 **/
-        //XPT2046_TouchHandler();                                            // 触摸屏状态检测：1:检测是否有按下，2:如果有按下，就处理好按下的坐标
-
         /** USB串口协议：处理 PING/PONG、三轴实时速度控制（MOTOR_SET/GET）与 500ms 超时保护 **/
         USBLink_Task();
 
-        /** 主轴电机：KEY_1(PA0) 正转、KEY_2(PA1) 反转点动 M1，松手停按键启动项、双键同按停机（20ms 消抖） **/
+        /** 电机：KEY_1(PA0) 正转、KEY_2(PA1) 反转点动 M1，松手停按键启动项、双键同按停机（20ms 消抖） **/
         Motor_KeyScan();
-
-        /** 电机触摸按钮：每20ms扫描一次 **/
-        LCD_UI_Task();
 
         /** 每500ms闪烁一次蓝色LED **/
         /** IMU: SEN0692 Modbus-RTU poll state machine (UART2 @115200) **/
@@ -367,21 +309,6 @@ int main(void)
                     imuPitch = 0.98f * (imuPitch + imuGyr[1] * 0.03f) + 0.02f * aP;
                 }
             }
-        }
-
-        /** IMU display: refresh at 10Hz regardless of link state **/
-        static uint16_t imuDispMs = 0;
-        if (++imuDispMs >= 100)
-        {
-            imuDispMs = 0;
-            IMU_Display();
-        }
-
-        static uint16_t msLED = 0;
-        if (++msLED == 500)                                                // 每500ms执行一次
-        {
-            msLED = 0;                                                     // 计数清0
-            HAL_GPIO_TogglePin(LED_BLUE_GPIO_Port, LED_BLUE_Pin);          // 规律地闪烁蓝色LED，方便外部观察系统是否正常运行
         }
 
     }
