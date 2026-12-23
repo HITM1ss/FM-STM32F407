@@ -78,16 +78,6 @@ uint32_t __get_PRIMASK() { return primask; }
 void __disable_irq() { ++disables; primask = 1; }
 void __enable_irq() { ++enables; primask = 0; }
 void __DMB();
-static bool pressed, remote;
-static uint16_t touchX, touchY;
-struct Action { uint8_t motor; int direction; };
-static std::vector<Action> actions;
-uint8_t XPT2046_IsPressed() { return pressed; }
-uint16_t XPT2046_GetX() { return touchX; }
-uint16_t XPT2046_GetY() { return touchY; }
-uint8_t Motor_IsRemoteMode() { return remote; }
-void Motor_SetRun(uint8_t motor, int direction) { actions.push_back({motor, direction}); }
-void MotorUI_Update() {}
 '''
 
 
@@ -141,10 +131,6 @@ std::vector<uint8_t> readStream() {
     std::vector<uint8_t> data(UART1_RX_BUF_SIZE);
     data.resize(UART1_ReadRxStream(data.data(), static_cast<uint16_t>(data.size())));
     return data;
-}
-void touch(bool down, bool controlled, uint16_t x = 10, uint16_t y = UI_Y0) {
-    pressed = down; remote = controlled; touchX = x; touchY = y;
-    MotorUI_Touch();
 }
 void caseTxIdleArrival() {
     assert(send({0x42}) == 1);
@@ -266,32 +252,6 @@ void caseFiniteLoad() {
     drain();
     assert(wire == accepted && wire.size() == acceptedFrames * 25);
 }
-void caseTouchAcrossRemote() {
-    touch(true, false);
-    assert(actions.size() == 1 && actions[0].motor == 0 && actions[0].direction == 1);
-    touch(true, true); touch(true, false);
-    assert(actions.size() == 1);
-    touch(false, false); touch(true, false);  // 一次松开不足；重新按住重置计数。
-    assert(actions.size() == 1);
-    touch(false, false); touch(true, true); touch(true, false);
-    assert(actions.size() == 1);
-    touch(false, true); touch(false, false);
-    touch(true, false, 170, UI_Y0 + UI_ROW_H);
-    assert(actions.size() == 2 && actions[1].motor == 1 && actions[1].direction == -1);
-    touch(true, false);
-    assert(actions.size() == 2);
-}
-void caseRemoteFirstTouch() {
-    touch(true, true);
-    assert(actions.empty());
-    for (int i = 0; i < 3; ++i) touch(true, false);
-    assert(actions.empty());
-    touch(false, false); touch(true, false);
-    assert(actions.empty());
-    touch(false, false); touch(false, false);
-    touch(true, false, 100, UI_Y0 + 2 * UI_ROW_H);
-    assert(actions.size() == 1 && actions[0].motor == 2 && actions[0].direction == 0);
-}
 void caseStreamBounds() {
     receive(0x42);
     uint8_t out = 0;
@@ -347,8 +307,6 @@ int main(int argc, char **argv) {
         case 2: caseCombinedFlags(); break;
         case 3: caseTxCapacity(); break;
         case 4: caseFiniteLoad(); break;
-        case 5: caseTouchAcrossRemote(); break;
-        case 6: caseRemoteFirstTouch(); break;
         case 7: caseStreamBounds(); break;
         case 8: caseStreamTicks(); break;
         default: return 2;
@@ -365,20 +323,15 @@ class UartTouchRegressions(unittest.TestCase):
             raise RuntimeError("本测试需要主机 clang++（macOS Command Line Tools）")
         uart = read_source("Bsp/UART/bsp_UART.c").split("#endif  // endif UART1_EN", 1)[0]
         header = read_source("Bsp/UART/bsp_UART.h")
-        ui = read_source("Bsp/LCD_ILI9341/bsp_LCD_UI.c")
-        motor_header = read_source("Bsp/motor/bsp_motor.h")
         definitions = re.search(r"typedef struct\s*\{.*?\}\s*xUSATR_TypeDef;", uart, re.S).group()
         start = re.search(r"^static (?:volatile )?xUSATR_TypeDef\s+xUART1\b", uart, re.M).start()
         end = uart.index("/****************************************************************************", start)
         definitions += "\n" + uart[start:end]
         macros = "\n".join(re.findall(r"^#define UART1_(?:RX|TX)_BUF_SIZE[^\n]*", header, re.M))
-        macros += "\n" + "\n".join(re.findall(r"^#define UI_[^\n]*", ui, re.M))
-        macros += "\n" + re.search(r"^#define MOTOR_NUM[^\n]*", motor_header, re.M).group()
         functions = "\n".join(extract_function(uart, name) for name in (
             "USART1_IRQHandler", "UART1_SendData", "UART1_ReadRxStreamTimed",
             "UART1_ReadRxStream", "UART1_ResetRxStream"))
-        functions += "\n" + extract_function(ui, "MotorUI_Touch")
-        temporary = tempfile.TemporaryDirectory(prefix="uart-touch-host-")
+        temporary = tempfile.TemporaryDirectory(prefix="uart-host-")
         cls.addClassCleanup(temporary.cleanup)
         directory = pathlib.Path(temporary.name)
         model = directory / "model.cpp"
@@ -413,12 +366,6 @@ class UartTouchRegressions(unittest.TestCase):
 
     def test_finite_500hz_load_preserves_accepted_frames(self):
         self.run_case(4)
-
-    def test_consumed_touch_remains_locked_across_remote(self):
-        self.run_case(5)
-
-    def test_first_remote_touch_requires_real_release(self):
-        self.run_case(6)
 
     def test_stream_bounds_wrap_and_reset(self):
         self.run_case(7)

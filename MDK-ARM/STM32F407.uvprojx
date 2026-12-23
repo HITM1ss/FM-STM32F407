@@ -340,7 +340,7 @@
               <MiscControls></MiscControls>
               <Define>USE_HAL_DRIVER,STM32F407xx</Define>
               <Undefine></Undefine>
-              <IncludePath>../Core/Inc;../Drivers/STM32F4xx_HAL_Driver/Inc;../Drivers/STM32F4xx_HAL_Driver/Inc/Legacy;../Drivers/CMSIS/Device/ST/STM32F4xx/Include;../Drivers/CMSIS/Include;../Bsp/W25Q128;../Bsp/LCD_ILI9341;../Bsp/XPT2046;../Bsp/UART;../Bsp/motor</IncludePath>
+              <IncludePath>../Core/Inc;../Drivers/STM32F4xx_HAL_Driver/Inc;../Drivers/STM32F4xx_HAL_Driver/Inc/Legacy;../Drivers/CMSIS/Device/ST/STM32F4xx/Include;../Drivers/CMSIS/Include;../Bsp/UART;../Bsp/motor</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -630,36 +630,6 @@
               <FileName>bsp_motor.h</FileName>
               <FileType>5</FileType>
               <FilePath>..\Bsp\motor\bsp_motor.h</FilePath>
-            </File>
-            <File>
-              <FileName>bsp_W25Q128.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>..\Bsp\W25Q128\bsp_W25Q128.c</FilePath>
-            </File>
-            <File>
-              <FileName>bsp_W25Q128.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>..\Bsp\W25Q128\bsp_W25Q128.h</FilePath>
-            </File>
-            <File>
-              <FileName>bsp_LCD_ILI9341.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>..\Bsp\LCD_ILI9341\bsp_LCD_ILI9341.c</FilePath>
-            </File>
-            <File>
-              <FileName>bsp_LCD_UI.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>..\Bsp\LCD_ILI9341\bsp_LCD_UI.c</FilePath>
-            </File>
-            <File>
-              <FileName>bsp_LCD_UI.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>..\Bsp\LCD_ILI9341\bsp_LCD_UI.h</FilePath>
-            </File>
-            <File>
-              <FileName>bsp_XPT2046.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>..\Bsp\XPT2046\bsp_XPT2046.c</FilePath>
             </File>
             <File>
               <FileName>bsp_UART.c</FileName>
