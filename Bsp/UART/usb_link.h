@@ -1,4 +1,4 @@
-#ifndef __USB_LINK_H
+﻿#ifndef __USB_LINK_H
 #define __USB_LINK_H
 
 #include <stdint.h>
@@ -18,7 +18,7 @@
 #define USB_LINK_MOTOR_SET_LEN      13U   /* 1 + 3*4：axis_count(=3) + M1~M3 有符号频率 int32 LE（单位 1Hz） */
 #define USB_LINK_MOTOR_STATE_LEN    15U   /* 3 + 3*4：takeover + flags + axis_count(=3) + 实际生效有符号频率 int32 LE */
 #define USB_LINK_MOTOR_FLAG_CLAMPED 0x01U /* flags bit0：最近一次 MOTOR_SET 有轴超 ±20kHz 并被固件钳位 */
-#define USB_LINK_MOTOR_TIMEOUT_MS  500U   /* 仅合法 MOTOR_SET 刷新，超时自动停三轴、恢复本地控制并复位默认 10kHz */
+#define USB_LINK_MOTOR_TIMEOUT_MS  500U   /* 合法 SET 完整收帧起计；到期停三轴、恢复本地控制并复位默认 10kHz */
 
 /* 帧格式（多字节小端）：A5 5A | ver(1) | type(1) | seq(2) | len(2) | payload(N) | CRC16(2)
  * CRC16-Modbus（初值 0xFFFF，多项式 0xA001），校验范围从 ver 到 payload 末尾。
@@ -31,7 +31,9 @@
  *   [1]      flags（bit0=CLAMPED，其余保留 0）
  *   [2]      axis_count（当前为 3）
  *   [3..14]  M1~M3 当前实际生效的有符号频率（3 × int32 小端，停止为 0）
- * 收到合法 MOTOR_SET 帧后自动进入 USB 独占接管；仅 MOTOR_SET 刷新 500ms 超时，
+ * 合法 MOTOR_SET 以串口接收中断记录的最后一字节 tick 为完整收帧时刻，起计 500ms；
+ * 执行前已到期的帧整帧忽略，不接管、不执行、不刷新期限。
+ * 未到期 SET 进入 USB 独占接管，期限仍从收帧时刻起计，而非处理/执行时刻。
  * PING / MOTOR_GET 不刷新超时也不改变接管状态。 */
 
 /* USB here means the board USB-to-TTL bridge feeding USART1. */

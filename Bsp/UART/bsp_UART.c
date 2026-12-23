@@ -57,10 +57,11 @@ static void delay_ms(uint16_t ms)
 /////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 #if UART1_EN
 
-static xUSATR_TypeDef  xUART1 = { 0 };                      // 定义 UART1 的收发结构体
+static volatile xUSATR_TypeDef  xUART1 = { 0 };                      // 定义 UART1 的收发结构体
 static uint8_t uaUART1RxData[UART1_RX_BUF_SIZE];            // 定义 UART1 的接收缓存
 static uint8_t uaUART1TxFiFoData[UART1_TX_BUF_SIZE];        // 定义 UART1 的发送缓存
 static uint8_t uaUART1RxRing[UART1_RX_BUF_SIZE];            // 定义 UART1 字节流接收环形缓存（防并发覆盖与丢帧）
+static uint32_t uaUART1RxTicks[UART1_RX_BUF_SIZE];          // 每字节在接收中断中记录的 HAL tick，与字节共用读写位置
 static volatile uint16_t uart1RxRingHead = 0U;              // 中断写入位置
 static volatile uint16_t uart1RxRingTail = 0U;              // 主循环消费位置
 static uint8_t uart1TextOutputEnabled = 1U;                // USB协议模式下关闭printf文本输出
@@ -176,19 +177,23 @@ void USART1_IRQHandler(void)
     static uint16_t cnt = 0;                                         // 接收字节数累计：每一帧数据已接收到的字节数
     static uint8_t  rxTemp[UART1_RX_BUF_SIZE];                       // 兼容旧版空闲中断整包接收缓存
     uint32_t sr = USART1->SR;
+    uint32_t idle = sr & USART1->CR1 & (0x01U << 4);
 
-    // 发送中断：用于把环形缓冲的数据，逐字节发出
-    if ((sr & (0x01U << 7)) && (USART1->CR1 & (0x01U << 7)))         // 检查TXE(发送数据寄存器空)、TXEIE(发送缓冲区空中断使能)
+    // 发送中断：只消费已经整帧发布的数据
+    if ((sr & (0x01U << 7)) && (USART1->CR1 & (0x01U << 7)))
     {
-        USART1->DR = xUART1.puTxFiFoData[xUART1.usTxFiFoTail++];     // 把要发送的字节，放入USART的发送寄存器
-        if (xUART1.usTxFiFoTail == UART1_TX_BUF_SIZE)                // 如果数据指针到了尾部，就重新标记到0
-            xUART1.usTxFiFoTail = 0;
+        if (xUART1.usTxFiFoTail != xUART1.usTxFiFoData)
+        {
+            USART1->DR = xUART1.puTxFiFoData[xUART1.usTxFiFoTail++];
+            if (xUART1.usTxFiFoTail == UART1_TX_BUF_SIZE)
+                xUART1.usTxFiFoTail = 0U;
+        }
         if (xUART1.usTxFiFoTail == xUART1.usTxFiFoData)
-            USART1->CR1 &= ~(0x01U << 7);                            // 已发送完成，关闭发送缓冲区空置中断 TXEIE
+            USART1->CR1 &= ~(0x01U << 7);
     }
 
-    // 接收中断：逐字节推入无锁环形流缓存，同时兼容旧版空闲帧缓存
-    if (sr & (0x01U << 5))                                           // 检查RXNE(读数据寄存器非空标志位); 读DR自动清理
+    // 仅在已知 RXNE 时读取 DR，读取的每个有效字节都进入接收缓存
+    if (sr & (0x01U << 5))
     {
         uint8_t byte = (uint8_t)(USART1->DR & 0xFFU);
         uint16_t nextHead = (uint16_t)(uart1RxRingHead + 1U);
@@ -198,21 +203,20 @@ void USART1_IRQHandler(void)
         if (nextHead != uart1RxRingTail)
         {
             uaUART1RxRing[uart1RxRingHead] = byte;
+            uaUART1RxTicks[uart1RxRingHead] = HAL_GetTick();
+            __DMB();                                  // 字节与 tick 一并发布，不能读取半条记录
             uart1RxRingHead = nextHead;
         }
         if (cnt < UART1_RX_BUF_SIZE)
             rxTemp[cnt++] = byte;
-    }
-    else if (sr & (0x01U << 3))                                      // 溢出错误 ORE：读 DR 清标志，防止持续触发中断
-    {
-        (void)USART1->DR;
+        USART1->CR1 |= (0x01U << 4);                                // 有效 RXNE 的 SR→DR 读取已清 IDLE/ORE，重新允许 IDLE 中断
     }
 
-    // 空闲中断：兼容旧版按帧读取接口
-    if (sr & (0x01U << 4))                                           // 检查IDLE(空闲中断标志位); 先读SR再读DR清零
+    // 无 RXNE 时不读 DR：屏蔽 IDLE，待下一有效字节一并清标志，避免吞掉新到字节
+    if (idle != 0U)
     {
-        if ((sr & ((0x01U << 5) | (0x01U << 3))) == 0U)
-            (void)USART1->DR;
+        if ((sr & (0x01U << 5)) == 0U)
+            USART1->CR1 &= ~(0x01U << 4);
         if (cnt > 0U)
         {
             xUART1.usRxNum = 0;
@@ -232,19 +236,40 @@ void USART1_IRQHandler(void)
  *         【不 适 合】注意h文件中所定义的发缓冲区大小、注意数据压入缓冲区的速度与串口发送速度的冲突
  * 参  数： uint8_t*  puData   需发送数据的地址
  *          uint16_t  usNum    发送的字节数 ，数量受限于h文件中设置的发送缓存区大小宏定义
- * 返回值： 无
+ * 返回值： 1=整帧入队，0=参数非法或容量不足（不修改已有队列，不阻塞或重试）
  ******************************************************************************/
-void UART1_SendData(uint8_t *puData, uint16_t usNum)
+uint8_t UART1_SendData(const uint8_t *puData, uint16_t usNum)
 {
-    for (uint16_t i = 0; i < usNum; i++)                         // 把数据放入环形缓冲区
-    {
-        xUART1.puTxFiFoData[xUART1.usTxFiFoData++] = puData[i];  // 把字节放到缓冲区最后的位置，然后指针后移
-        if (xUART1.usTxFiFoData == UART1_TX_BUF_SIZE)            // 如果指针位置到达缓冲区的最大值，则归0
-            xUART1.usTxFiFoData = 0;
-    }                                                            // 为了方便阅读理解，这里没有把此部分封装成队列函数，可以自行封装
+    uint32_t primask;
+    uint16_t head;
+    uint16_t tail;
+    uint16_t freeBytes;
 
-    if ((USART1->CR1 & 1 << 7) == 0)                             // 检查USART寄存器的发送缓冲区空置中断(TXEIE)是否已打开
-        USART1->CR1 |= 1 << 7;                                   // 打开TXEIE中断
+    if (usNum == 0U) return 1U;
+    if ((puData == 0) || (usNum >= UART1_TX_BUF_SIZE)) return 0U;
+
+    primask = __get_PRIMASK();
+    __disable_irq();
+    head = xUART1.usTxFiFoData;
+    tail = xUART1.usTxFiFoTail;
+    freeBytes = (tail > head) ? (uint16_t)(tail - head - 1U)
+                             : (uint16_t)(UART1_TX_BUF_SIZE - 1U - head + tail);
+    if (usNum > freeBytes)
+    {
+        if (primask == 0U) __enable_irq();
+        return 0U;
+    }
+
+    for (uint16_t i = 0U; i < usNum; i++)
+    {
+        xUART1.puTxFiFoData[head++] = puData[i];
+        if (head == UART1_TX_BUF_SIZE) head = 0U;
+    }
+    __DMB();
+    xUART1.usTxFiFoData = head;                                  // 整帧写完后一次发布队头
+    USART1->CR1 |= (0x01U << 7);
+    if (primask == 0U) __enable_irq();
+    return 1U;
 }
 
 /******************************************************************************
@@ -374,12 +399,12 @@ void UART1_ClearRx(void)
 }
 
 /******************************************************************************
- * 函  数： UART1_ReadRxStream
- * 功  能： 从无锁接收环形缓存按顺序消费字节，不丢失主循环处理期间新到达的数据
- * 参  数： puOut 接收输出缓冲，usMaxLen 最大读取字节数
+ * 函  数： UART1_ReadRxStreamTimed
+ * 功  能： 从无锁接收环形缓存按顺序消费字节及接收 tick，共用位置保证一一对应
+ * 参  数： puOut 字节输出，puTicks 接收 tick 输出（可为空），usMaxLen 最大读取字节数
  * 返回值： 实际读取字节数
  ******************************************************************************/
-uint16_t UART1_ReadRxStream(uint8_t *puOut, uint16_t usMaxLen)
+uint16_t UART1_ReadRxStreamTimed(uint8_t *puOut, uint32_t *puTicks, uint16_t usMaxLen)
 {
     uint16_t count = 0U;
     uint16_t tail = uart1RxRingTail;
@@ -389,12 +414,19 @@ uint16_t UART1_ReadRxStream(uint8_t *puOut, uint16_t usMaxLen)
 
     while ((count < usMaxLen) && (tail != uart1RxRingHead))
     {
+        if (puTicks != 0)
+            puTicks[count] = uaUART1RxTicks[tail];
         puOut[count++] = uaUART1RxRing[tail++];
         if (tail >= UART1_RX_BUF_SIZE)
             tail = 0U;
     }
     uart1RxRingTail = tail;
     return count;
+}
+
+uint16_t UART1_ReadRxStream(uint8_t *puOut, uint16_t usMaxLen)
+{
+    return UART1_ReadRxStreamTimed(puOut, 0, usMaxLen);
 }
 
 /******************************************************************************

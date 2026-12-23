@@ -1,4 +1,4 @@
-#include "bsp_LCD_UI.h"
+﻿#include "bsp_LCD_UI.h"
 #include "bsp_LCD_ILI9341.h"
 #include "bsp_XPT2046.h"
 #include "bsp_motor.h"
@@ -84,13 +84,6 @@ static void MotorUI_Touch(void)
     uint16_t x, y;
     uint8_t i;
 
-    if (Motor_IsRemoteMode())                                                 // USB 独占接管期间禁用屏幕按钮
-    {
-        locked = 0;
-        releaseCnt = 0;
-        return;
-    }
-
     if (!XPT2046_IsPressed())                                                 // 连续两次确认松开才解锁
     {
         if (locked && ++releaseCnt >= 2)
@@ -103,6 +96,7 @@ static void MotorUI_Touch(void)
     releaseCnt = 0;
     if (locked) return;                                                       // 一次按下只触发一次，松手不停止
     locked = 1;
+    if (Motor_IsRemoteMode()) return;                                         // 接管期间只消费按压，不执行按钮；仍须实际松开才解锁
 
     x = XPT2046_GetX();
     y = XPT2046_GetY();

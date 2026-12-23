@@ -1,4 +1,4 @@
-#ifndef BSP_MOTOR_H
+﻿#ifndef BSP_MOTOR_H
 #define BSP_MOTOR_H
 
 #include <stdint.h>
@@ -19,9 +19,9 @@ uint8_t Motor_SetSpeedAll(const int32_t speedsHz[MOTOR_NUM]);
 void Motor_StopAndResetFreq(void);
 /* 读取指定电机当前方向：1 正转、-1 反转、0 停止。 */
 int8_t Motor_GetState(uint8_t id);
-/* 读取指定电机当前配置频率（Hz）。 */
+/* 读取指定电机最新目标配置频率（Hz）。 */
 uint32_t Motor_GetFreq(uint8_t id);
-/* 读取指定电机当前实际生效的带符号频率（Hz，停止返回 0）。 */
+/* 读取指定电机已装载的带符号频率配置（Hz，停止返回 0；非电机实测速度）。 */
 int32_t Motor_GetSignedSpeed(uint8_t id);
 /* 每次主循环调用，KEY1/KEY2 点动控制 M1 正反转（松手停按键启动项、双键同按停机，不打断触摸保持运行），20次循环消抖。 */
 void Motor_KeyScan(void);

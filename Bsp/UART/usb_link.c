@@ -1,4 +1,4 @@
-#include "usb_link.h"
+﻿#include "usb_link.h"
 #include "bsp_UART.h"
 #include "bsp_motor.h"
 #include "stm32f4xx_hal.h"
@@ -12,7 +12,7 @@ static uint16_t usbLinkFrameLength = 0;
 
 static uint8_t  usbLinkTakeover = 0U;                 // 1 = 当前处于 USB 独占接管
 static uint8_t  usbLinkClamped = 0U;                  // 1 = 最近一次 MOTOR_SET 有轴触发 ±20kHz 钳位
-static uint32_t usbLinkLastMotorTick = 0U;            // 最近一次收到合法 MOTOR_SET 的 HAL tick
+static uint32_t usbLinkLastMotorTick = 0U;            // 最近一次已接受 MOTOR_SET 的完整收帧 tick
 
 static int32_t USBLink_ReadI32LE(const uint8_t *buf)
 {
@@ -69,14 +69,14 @@ static void USBLink_KeepPossibleStart(uint8_t byte)
     }
 }
 
-static void USBLink_SendFrame(uint8_t type, uint16_t sequence,
+static uint8_t USBLink_SendFrame(uint8_t type, uint16_t sequence,
                               const uint8_t *payload, uint16_t payloadLength)
 {
     uint16_t crc;
     uint16_t totalLength;
 
     if (payloadLength > USB_LINK_MAX_PAYLOAD)
-        return;
+        return 0U;
 
     usbLinkTxFrame[0] = USB_LINK_SOF0;
     usbLinkTxFrame[1] = USB_LINK_SOF1;
@@ -94,10 +94,10 @@ static void USBLink_SendFrame(uint8_t type, uint16_t sequence,
     usbLinkTxFrame[USB_LINK_HEADER_SIZE + payloadLength] = (uint8_t)(crc & 0xFFU);
     usbLinkTxFrame[USB_LINK_HEADER_SIZE + payloadLength + 1U] = (uint8_t)(crc >> 8);
     totalLength = (uint16_t)(USB_LINK_FRAME_OVERHEAD + payloadLength);
-    UART1_SendData(usbLinkTxFrame, totalLength);
+    return UART1_SendData(usbLinkTxFrame, totalLength);  // 容量不足时整帧拒绝，不覆盖旧帧、不自动重试
 }
 
-static void USBLink_SendMotorState(uint16_t sequence)
+static uint8_t USBLink_SendMotorState(uint16_t sequence)
 {
     uint8_t payload[USB_LINK_MOTOR_STATE_LEN];
 
@@ -107,15 +107,17 @@ static void USBLink_SendMotorState(uint16_t sequence)
     for (uint8_t i = 0U; i < MOTOR_NUM; i++)
         USBLink_WriteI32LE(&payload[3U + i * 4U], Motor_GetSignedSpeed(i));
 
-    USBLink_SendFrame(USB_LINK_TYPE_MOTOR_STATE, sequence, payload, USB_LINK_MOTOR_STATE_LEN);
+    return USBLink_SendFrame(USB_LINK_TYPE_MOTOR_STATE, sequence, payload, USB_LINK_MOTOR_STATE_LEN);
 }
 
-static void USBLink_HandleMotorSet(const uint8_t *payload, uint16_t sequence)
+static void USBLink_HandleMotorSet(const uint8_t *payload, uint16_t sequence, uint32_t receivedTick)
 {
     int32_t speedsHz[MOTOR_NUM];
 
     if (payload[0] != (uint8_t)MOTOR_NUM)
         return;                                       // 轴数不匹配：整帧忽略，不刷新超时
+    if ((uint32_t)(HAL_GetTick() - receivedTick) >= USB_LINK_MOTOR_TIMEOUT_MS)
+        return;                                       // 完整收帧起计：超期帧不接管、不执行、不刷新期限
 
     for (uint8_t i = 0U; i < MOTOR_NUM; i++)
         speedsHz[i] = USBLink_ReadI32LE(&payload[1U + i * 4U]);
@@ -127,11 +129,11 @@ static void USBLink_HandleMotorSet(const uint8_t *payload, uint16_t sequence)
     }
 
     usbLinkClamped = Motor_SetSpeedAll(speedsHz);     // 三轴同步更新有符号速度（超 ±20kHz 自动钳位）
-    usbLinkLastMotorTick = HAL_GetTick();
+    usbLinkLastMotorTick = receivedTick;
     USBLink_SendMotorState(sequence);
 }
 
-static void USBLink_HandleFrame(void)
+static void USBLink_HandleFrame(uint32_t receivedTick)
 {
     uint16_t payloadLength;
     uint16_t sequence;
@@ -173,7 +175,7 @@ static void USBLink_HandleFrame(void)
     else if (usbLinkRxFrame[3] == USB_LINK_TYPE_MOTOR_SET)
     {
         if (payloadLength == USB_LINK_MOTOR_SET_LEN)
-            USBLink_HandleMotorSet(&usbLinkRxFrame[USB_LINK_HEADER_SIZE], sequence);
+            USBLink_HandleMotorSet(&usbLinkRxFrame[USB_LINK_HEADER_SIZE], sequence, receivedTick);
     }
     else if ((usbLinkRxFrame[3] == USB_LINK_TYPE_MOTOR_GET) && (payloadLength == 0U))
     {
@@ -181,7 +183,7 @@ static void USBLink_HandleFrame(void)
     }
 }
 
-static void USBLink_ProcessByte(uint8_t byte)
+static void USBLink_ProcessByte(uint8_t byte, uint32_t receivedTick)
 {
     uint16_t payloadLength;
     uint16_t expectedLength;
@@ -231,7 +233,7 @@ static void USBLink_ProcessByte(uint8_t byte)
         expectedLength = (uint16_t)(USB_LINK_FRAME_OVERHEAD + payloadLength);
         if (usbLinkFrameLength == expectedLength)
         {
-            USBLink_HandleFrame();
+            USBLink_HandleFrame(receivedTick);          // 此字节补齐整帧，使用它的接收 tick
             USBLink_ResetParser();
         }
         else if (usbLinkFrameLength > expectedLength)
@@ -241,10 +243,10 @@ static void USBLink_ProcessByte(uint8_t byte)
     }
 }
 
-static void USBLink_ProcessBytes(const uint8_t *data, uint16_t length)
+static void USBLink_ProcessBytes(const uint8_t *data, const uint32_t *receivedTicks, uint16_t length)
 {
     while (length-- > 0U)
-        USBLink_ProcessByte(*data++);
+        USBLink_ProcessByte(*data++, *receivedTicks++);
 }
 
 void USBLink_Init(void)
@@ -262,14 +264,15 @@ void USBLink_Init(void)
 void USBLink_Task(void)
 {
     uint8_t  rxChunk[USB_LINK_RX_CHUNK_SIZE];
+    uint32_t rxTicks[USB_LINK_RX_CHUNK_SIZE];
     uint16_t drained = 0U;
 
     while (drained < UART1_RX_BUF_SIZE)
     {
-        uint16_t receivedLength = UART1_ReadRxStream(rxChunk, (uint16_t)sizeof(rxChunk));
+        uint16_t receivedLength = UART1_ReadRxStreamTimed(rxChunk, rxTicks, (uint16_t)sizeof(rxChunk));
         if (receivedLength == 0U)
             break;
-        USBLink_ProcessBytes(rxChunk, receivedLength);
+        USBLink_ProcessBytes(rxChunk, rxTicks, receivedLength);
         drained = (uint16_t)(drained + receivedLength);
     }
 

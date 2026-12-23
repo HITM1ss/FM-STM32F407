@@ -1,4 +1,4 @@
-#include "bsp_motor.h"
+﻿#include "bsp_motor.h"
 #include "main.h"
 #include <stdio.h>
 
@@ -51,8 +51,10 @@ static const MotorPinDef sMotorPin[MOTOR_NUM] =
 };
 
 static int8_t   sMotorDir[MOTOR_NUM] = {0, 0, 0};             // 各电机当前方向
-static uint32_t sMotorFreq[MOTOR_NUM] = {MOTOR_FREQ_DEFAULT_HZ, MOTOR_FREQ_DEFAULT_HZ, MOTOR_FREQ_DEFAULT_HZ};
-static uint32_t sMotorArrPlus1[MOTOR_NUM] = {0, 0, 0};        // 各电机当前周期计数值 ARR+1
+static uint32_t sMotorFreq[MOTOR_NUM] = {MOTOR_FREQ_DEFAULT_HZ, MOTOR_FREQ_DEFAULT_HZ, MOTOR_FREQ_DEFAULT_HZ}; // 最新目标配置
+static uint32_t sMotorActiveFreq[MOTOR_NUM] = {MOTOR_FREQ_DEFAULT_HZ, MOTOR_FREQ_DEFAULT_HZ, MOTOR_FREQ_DEFAULT_HZ};
+static uint8_t  sMotorFreqPending[MOTOR_NUM] = {0, 0, 0};     // 等待自然 UEV 装载
+static uint32_t sMotorArrPlus1[MOTOR_NUM] = {0, 0, 0};        // 最新目标周期计数值 ARR+1
 static uint8_t  sRemoteMode = 0;                              // 1 = USB 独占接管，本地按键/触摸失效
 static uint16_t sMotorKeyCnt = 0;
 static uint8_t  sKeyActive = 0;                               // M1 当前是否由实体按键按住在驱动
@@ -150,14 +152,25 @@ static void Motor_CalcPeriod(uint32_t timClk, uint32_t hz, uint32_t *psc, uint32
     *arrPlus1 = (uint32_t)ticks;
 }
 
-/* 写入某轴频率与期望占空比状态（显式传入 running，不依赖可能滞后的 sMotorDir）：
- * - forceUpdate=1：用于停止态或引脚已切为 GPIO 高电平期间，立即 UG 装载并清 CNT=0；
- * - forceUpdate=0：用于运行中平滑改频，加 TIM_CR1_UDIS 保证 PSC/ARR/CCR 同周期原子生效。 */
+/* pending 只在观察到自然 UEV 后成为 active；下一次写入前会停计数并清 UIF，避免把旧事件归给新目标。 */
+static void Motor_RefreshActiveFrequency(uint8_t id)
+{
+    if ((sMotorFreqPending[id] != 0U) && ((sMotorPin[id].tim->SR & TIM_SR_UIF) != 0U))
+    {
+        sMotorActiveFreq[id] = sMotorFreq[id];
+        sMotorFreqPending[id] = 0U;
+    }
+}
+
+/* forceUpdate=1 仅用于 PUL 已为 GPIO 高的停止/换向阶段，允许 UG；
+ * 运行中短暂停计数写预装载，保留 CNT/分频相位，恢复后在自然 UEV 一次装载，既不反复 UG 也不吞回卷事件。 */
 static void Motor_ApplyFrequency(uint8_t id, uint32_t hz, uint8_t running, uint8_t forceUpdate)
 {
     uint32_t psc;
     uint32_t arrPlus1;
     uint32_t ccrVal;
+    uint32_t primask;
+    uint32_t cr1;
     const MotorPinDef *p = &sMotorPin[id];
 
     if (hz < MOTOR_FREQ_MIN_HZ) hz = MOTOR_FREQ_MIN_HZ;
@@ -165,47 +178,35 @@ static void Motor_ApplyFrequency(uint8_t id, uint32_t hz, uint8_t running, uint8
 
     Motor_CalcPeriod(p->timClk, hz, &psc, &arrPlus1);
     ccrVal = (running != 0U)
-           ? ((arrPlus1 * MOTOR_DUTY_NUM) / MOTOR_DUTY_DEN)                   // 运行：70% 高、30% 低
-           : arrPlus1;                                                        // 停止：CCR=ARR+1 恒高
+           ? ((arrPlus1 * MOTOR_DUTY_NUM) / MOTOR_DUTY_DEN)
+           : arrPlus1;
+
+    primask = __get_PRIMASK();
+    __disable_irq();
+    cr1 = p->tim->CR1;
+    p->tim->CR1 = cr1 & ~(TIM_CR1_CEN | TIM_CR1_UDIS);
+    Motor_RefreshActiveFrequency(id);
+    p->tim->SR = ~TIM_SR_UIF;
+    p->tim->PSC = psc;
+    p->tim->ARR = arrPlus1 - 1U;
+    *p->ccr = ccrVal;
+    sMotorFreq[id] = hz;
+    sMotorArrPlus1[id] = arrPlus1;
 
     if (forceUpdate != 0U)
     {
-        p->tim->CR1 &= ~TIM_CR1_UDIS;
-        p->tim->PSC = psc;
-        p->tim->ARR = arrPlus1 - 1U;
-        *p->ccr = ccrVal;
         p->tim->EGR = TIM_EGR_UG;
+        sMotorActiveFreq[id] = hz;
+        sMotorFreqPending[id] = 0U;
     }
     else
     {
-        uint32_t oldFreq = sMotorFreq[id];
-        uint32_t oldRunCcr = (sMotorArrPlus1[id] * MOTOR_DUTY_NUM) / MOTOR_DUTY_DEN;
-        uint32_t primask = __get_PRIMASK();
-
-        __disable_irq();
-        if ((running != 0U) && (oldFreq < 50U) && ((p->tim->CNT + 100U) < oldRunCcr))
-        {
-            /* 低频运行且当前处于高电平光耦截止段：立即 UG 切换，避免低频下改频滞后一个长周期 */
-            p->tim->CR1 &= ~TIM_CR1_UDIS;
-            p->tim->PSC = psc;
-            p->tim->ARR = arrPlus1 - 1U;
-            *p->ccr = ccrVal;
-            p->tim->EGR = TIM_EGR_UG;
-        }
-        else
-        {
-            p->tim->CR1 |= TIM_CR1_UDIS;
-            p->tim->PSC = psc;
-            p->tim->ARR = arrPlus1 - 1U;
-            *p->ccr = ccrVal;
-            p->tim->CR1 &= ~TIM_CR1_UDIS;
-        }
-        if (primask == 0U)
-            __enable_irq();
+        sMotorFreqPending[id] = 1U;
     }
-
-    sMotorFreq[id] = hz;
-    sMotorArrPlus1[id] = arrPlus1;
+    if ((cr1 & TIM_CR1_CEN) != 0U)
+        p->tim->CR1 |= TIM_CR1_CEN;
+    if (primask == 0U)
+        __enable_irq();
 }
 
 /* 在 PUL 引脚已切回 GPIO 高电平的前提下，把定时器通道立即装载为空闲恒高并清零旧周期。 */
@@ -216,6 +217,8 @@ static void Motor_TimerForceIdle(uint8_t id)
     p->tim->CR1 &= ~TIM_CR1_UDIS;
     *p->ccr = sMotorArrPlus1[id];
     p->tim->EGR = TIM_EGR_UG;
+    sMotorActiveFreq[id] = sMotorFreq[id];
+    sMotorFreqPending[id] = 0U;
 }
 
 /* 装载运行占空比并清零 CNT=0（此时 CNT<CCR 通道输出高电平），随后无毛刺切回定时器复用输出。 */
@@ -226,6 +229,8 @@ static void Motor_StartTimerOutput(uint8_t id)
     p->tim->CR1 &= ~TIM_CR1_UDIS;
     *p->ccr = (sMotorArrPlus1[id] * MOTOR_DUTY_NUM) / MOTOR_DUTY_DEN;
     p->tim->EGR = TIM_EGR_UG;
+    sMotorActiveFreq[id] = sMotorFreq[id];
+    sMotorFreqPending[id] = 0U;
     Motor_PulToTimer(id);
 }
 
@@ -424,8 +429,9 @@ uint32_t Motor_GetFreq(uint8_t id)
 int32_t Motor_GetSignedSpeed(uint8_t id)
 {
     if (id >= MOTOR_NUM) return 0;
-    if (sMotorDir[id] > 0) return (int32_t)sMotorFreq[id];
-    if (sMotorDir[id] < 0) return -(int32_t)sMotorFreq[id];
+    Motor_RefreshActiveFrequency(id);
+    if (sMotorDir[id] > 0) return (int32_t)sMotorActiveFreq[id];
+    if (sMotorDir[id] < 0) return -(int32_t)sMotorActiveFreq[id];
     return 0;
 }
 

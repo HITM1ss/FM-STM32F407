@@ -32,7 +32,7 @@
  **
  ** 【代码使用】  每组串口，已封装好7个函数 (初始化1个、发送3个、接收3个)。下面以UART1作示范说明：               
  **               1、初始化:             void      UART1_Init(uint32_t ulBaudrate);                                      // 初始化串口; 配置GPIO引脚PA9+PA10、配置通信参数：波特率-None-8-1、配置中断
- **               2、发送指定长度的数据  void      UART1_SendData(uint8_t *puData, uint16_t usNum);                      // 发送指定长度的数据; 参数：数据地址、字节数
+ **               2、发送指定长度的数据  uint8_t   UART1_SendData(const uint8_t *puData, uint16_t usNum);                      // 发送指定长度的数据; 参数：数据地址、字节数
  **               3、发送字符串          void      UART1_SendString(const char *pcString,...);                           // 发送字符串;   参数：字符串地址; 使用方法如同printf
  **               4、发送AT指令          uint8_t   UART1_SendAT(char *pcAT, char *pcAckString, uint16_t usTimeOutMs);    // 本函数，针对ESP8266、蓝牙模块等AT固件，用于等待返回期待的信息; 参数：AT指令字符串、期待返回信息字符串、ms等待超时; 返回：0-执行失败、1-执行成功 
  **               5、获取接收的字节数:   uint16_t  UART1_GetRxNum(void);                                                 // 获取接收到的字节数; 如果返回值大于0，即为接收到新一帧数据
@@ -116,13 +116,14 @@
 // UART1
 void      UART1_Init(uint32_t ulBaudrate);                                      // 初始化串口1; GPIO引脚PA9+PA10、中断优先级、通信参数：波特率可设、8位数据、无校验、1个停止位
 void      UART1_SetTextOutputEnabled(uint8_t enabled);                         // 控制printf文本是否发送到USART1
-void      UART1_SendData(uint8_t *puData, uint16_t usNum);                      // 发送指定数据; 参数：数据地址、字节数
+uint8_t   UART1_SendData(const uint8_t *puData, uint16_t usNum);                // 1=整帧入队，0=参数非法/队满；不覆盖旧数据，不阻塞或重试
 void      UART1_SendString(const char *pcString, ...);                          // 发送字符串;   参数：字符串地址; 使用方法如同printf
 uint8_t   UART1_SendAT(char *pcAT, char *pcAckString, uint16_t usTimeOutMs);    // 本函数，针对ESP8266、蓝牙模块等AT固件，用于等待返回期待的信息; 参数：AT指令字符串、期待返回信息字符串、ms等待超时; 返回：0-执行失败、1-执行成功 
 uint16_t  UART1_GetRxNum(void);                                                 // 获取接收到的最新一帧字节数
 uint8_t * UART1_GetRxData(void);                                                // 获取接收到的数据 (缓存的地址)
 void      UART1_ClearRx(void);                                                  // 清理接收到的数据 (清理最后一帧字节数，因为它是判断接收的标志)
 uint16_t  UART1_ReadRxStream(uint8_t *puOut, uint16_t usMaxLen);                // 从UART1无锁接收环形缓存消费字节（防并发新帧被清空/覆盖）
+uint16_t  UART1_ReadRxStreamTimed(uint8_t *puOut, uint32_t *puTicks, uint16_t usMaxLen); // 同时读取每字节接收 tick；puTicks 可为空
 void      UART1_ResetRxStream(void);                                            // 清空UART1接收环形缓存
 // UART2                                                                        
 void      UART2_Init(uint32_t ulBaudrate);                                      // 初始化串口2; GPIO引脚PA2+PA3、中断优先级、通信参数：波特率可设、8位数据、无校验、1个停止位
